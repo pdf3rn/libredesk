@@ -16,6 +16,7 @@ import (
 	activitylog "github.com/abhinavxd/libredesk/internal/activity_log"
 	"github.com/abhinavxd/libredesk/internal/ai"
 	"github.com/abhinavxd/libredesk/internal/aiagent"
+	"github.com/abhinavxd/libredesk/internal/antivirus"
 	auth_ "github.com/abhinavxd/libredesk/internal/auth"
 	"github.com/abhinavxd/libredesk/internal/authz"
 	"github.com/abhinavxd/libredesk/internal/autoassigner"
@@ -153,6 +154,7 @@ func initFlags() {
 	f.Bool("idempotent-install", false, "run idempotent installation, i.e., skip installion if schema is already installed useful for the first time setup")
 	f.Bool("yes", false, "skip confirmation prompt")
 	f.Bool("upgrade", false, "upgrade the database schema")
+	f.Bool("rotate-encryption-key", false, "re-encrypt stored secrets with app.encryption_key; the previous key is read from LIBREDESK_OLD_ENCRYPTION_KEY")
 	f.Bool("set-system-user-password", false, "set password for the system user")
 	f.String("static-dir", "", "path to a directory with custom static files and templates to override the defaults")
 
@@ -286,8 +288,9 @@ func initSettings(db *sqlx.DB) *setting.Manager {
 // initUser inits user manager.
 func initUser(i18n *i18n.I18n, DB *sqlx.DB) *user.Manager {
 	mgr, err := user.New(i18n, user.Opts{
-		DB: DB,
-		Lo: initLogger("user_manager"),
+		DB:            DB,
+		Lo:            initLogger("user_manager"),
+		EncryptionKey: ko.MustString("app.encryption_key"),
 	})
 	if err != nil {
 		log.Fatalf("error initializing user manager: %v", err)
@@ -326,6 +329,8 @@ func initConversations(
 		IncomingMessageQueueSize: ko.MustInt("message.incoming_queue_size"),
 		ContinuityConfig:         continuityConfig,
 		SubjectRefFormat:         ko.String("conversation.subject_ref_format"),
+		SendMaxRetries:           ko.Int("message.send_max_retries"),
+		SendRetryBackoff:         ko.Duration("message.send_retry_backoff"),
 	})
 	if err != nil {
 		log.Fatalf("error initializing conversation manager: %v", err)
@@ -508,8 +513,15 @@ func getTmplFuncs(consts *constants, i18n *i18n.I18n, fs stuffbin.FileSystem) te
 	}
 }
 
-// reloadSettings reloads the settings from the database into the Koanf instance.
+// reloadSettings reloads the settings on this instance and on the others in the cluster.
 func reloadSettings(app *App) error {
+	err := reloadSettingsLocal(app)
+	app.cluster.announce(topicReload, reloadEvent{Kind: reloadSettings_})
+	return err
+}
+
+// reloadSettingsLocal loads the settings from the database into the Koanf instance.
+func reloadSettingsLocal(app *App) error {
 	app.lo.Info("reloading settings")
 	j, err := app.setting.GetAllJSON()
 	if err != nil {
@@ -533,8 +545,15 @@ func reloadSettings(app *App) error {
 	return nil
 }
 
-// reloadTemplates reloads the templates from the filesystem.
+// reloadTemplates reloads the templates on this instance and on the others in the cluster.
 func reloadTemplates(app *App) error {
+	err := reloadTemplatesLocal(app)
+	app.cluster.announce(topicReload, reloadEvent{Kind: reloadTemplates_})
+	return err
+}
+
+// reloadTemplatesLocal reloads the templates from the filesystem.
+func reloadTemplatesLocal(app *App) error {
 	app.lo.Info("reloading templates")
 	funcMap := getTmplFuncs(app.consts.Load().(*constants), app.i18n, app.fs)
 	tpls, err := stuffbin.ParseTemplatesGlob(funcMap, app.fs, "/static/email-templates/*.html")
@@ -633,13 +652,29 @@ func initMedia(db *sqlx.DB, i18n *i18n.I18n, settings *setting.Manager) *media.M
 		log.Fatalf("unknown media store: %s", s)
 	}
 
-	media, err := media.New(media.Opts{
+	opts := media.Opts{
 		Store:   store,
 		Lo:      lo,
 		DB:      db,
 		I18n:    i18n,
 		RootURL: rootURL,
-	})
+	}
+	if ko.Bool("upload.antivirus.enabled") {
+		scanner, err := antivirus.New(ko.String("upload.antivirus.address"), ko.Duration("upload.antivirus.timeout"))
+		if err != nil {
+			log.Fatalf("error initializing antivirus: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := scanner.Ping(ctx); err != nil {
+			lo.Warn("antivirus not reachable at startup", "error", err)
+		}
+		cancel()
+		opts.Scanner = scanner
+		opts.FailClosed = ko.Bool("upload.antivirus.fail_closed")
+		lo.Info("antivirus scanning of uploads enabled", "address", ko.String("upload.antivirus.address"), "fail_closed", opts.FailClosed)
+	}
+
+	media, err := media.New(opts)
 	if err != nil {
 		log.Fatalf("error initializing media: %v", err)
 	}
@@ -841,19 +876,37 @@ func makeInboxInitializer(app *App, mgr *inbox.Manager, signAvatarURL func(*null
 		case inbox.ChannelEmail:
 			return initEmailInbox(inboxR, msgStore, usrStore, mgr, authStatusHook)
 		case inbox.ChannelLiveChat:
-			return initLiveChatInbox(inboxR, msgStore, usrStore, signAvatarURL)
+			inb, err := initLiveChatInbox(inboxR, msgStore, usrStore, signAvatarURL)
+			if lc, ok := inb.(*livechat.LiveChat); ok && err == nil {
+				// Widgets can be connected to any instance of a cluster.
+				if publish := app.cluster.liveChatPublisher(); publish != nil {
+					lc.SetPublisher(publish)
+				}
+			}
+			return inb, err
 		case inbox.ChannelWhatsApp:
 			return initWhatsAppInbox(inboxR, msgStore, waClient, sourceUpdater)
 		case inbox.ChannelTelegram:
 			return initTelegramInbox(app, inboxR)
+		case inbox.ChannelAPI:
+			return initAPIInbox(inboxR)
+		case inbox.ChannelMessenger, inbox.ChannelInstagram:
+			return initMetaInbox(app, inboxR)
 		default:
 			return nil, fmt.Errorf("unknown inbox channel: %s", inboxR.Channel)
 		}
 	}
 }
 
-// reloadInbox reloads a single inbox by ID using the signal-aware context.
+// reloadInbox reloads an inbox on this instance and on the others in the cluster.
 func reloadInbox(app *App, id int) error {
+	err := reloadInboxLocal(app, id)
+	app.cluster.announce(topicReload, reloadEvent{Kind: reloadInbox_, ID: id})
+	return err
+}
+
+// reloadInboxLocal reloads a single inbox by ID using the signal-aware context.
+func reloadInboxLocal(app *App, id int) error {
 	app.lo.Info("reloading inbox", "id", id)
 	app.inboxAuthErrors.Delete(id)
 	if err := ensureWhatsAppIngester(app); err != nil {
@@ -956,8 +1009,15 @@ func initAuth(o *oidc.Manager, rd *redis.Client, i18n *i18n.I18n, dialControl ss
 	return auth
 }
 
-// reloadAuth reloads the auth providers.
+// reloadAuth reloads the auth providers on this instance and on the others in the cluster.
 func reloadAuth(app *App) error {
+	err := reloadAuthLocal(app)
+	app.cluster.announce(topicReload, reloadEvent{Kind: reloadAuth_})
+	return err
+}
+
+// reloadAuthLocal reloads the auth providers.
+func reloadAuthLocal(app *App) error {
 	app.lo.Info("reloading auth manager")
 	providers, err := buildProviders(app.oidc)
 	if err != nil {
@@ -1148,7 +1208,7 @@ func initHelpCenter(db *sqlx.DB, i18n *i18n.I18n, indexer helpcenter.ArticleInde
 }
 
 // initAIAgent inits the autonomous AI agent manager.
-func initAIAgent(db *sqlx.DB, i18n *i18n.I18n, aiManager *ai.Manager, convo *conversation.Manager, inboxManager *inbox.Manager, mediaManager *media.Manager, settingManager *setting.Manager, userManager *user.Manager, notifierService *notifier.Service, rdb *redis.Client) *aiagent.Manager {
+func initAIAgent(db *sqlx.DB, i18n *i18n.I18n, dialControl ssrf.Control, aiManager *ai.Manager, convo *conversation.Manager, inboxManager *inbox.Manager, mediaManager *media.Manager, settingManager *setting.Manager, userManager *user.Manager, notifierService *notifier.Service, rdb *redis.Client) *aiagent.Manager {
 	m, err := aiagent.New(aiagent.Opts{
 		DB:                 db,
 		Lo:                 initLogger("ai_agent"),
@@ -1156,6 +1216,9 @@ func initAIAgent(db *sqlx.DB, i18n *i18n.I18n, aiManager *ai.Manager, convo *con
 		QueueSize:          cmp.Or(ko.Int("ai_agent.queue_size"), 1000),
 		MaxSteps:           min(max(cmp.Or(ko.Int("ai_agent.max_steps"), 6), 1), 20),
 		MaxHistoryMessages: min(max(cmp.Or(ko.Int("ai_agent.max_history_messages"), 30), 5), 100),
+		EncryptionKey:      ko.MustString("app.encryption_key"),
+		DialControl:        dialControl,
+		BotTimeout:         ko.Duration("ai_agent.bot_timeout"),
 	}, aiManager, convo, inboxManager, mediaManager, settingManager, userManager, notifierService, rdb)
 	if err != nil {
 		log.Fatalf("error initializing AI agent manager: %v", err)
@@ -1251,6 +1314,8 @@ func initWebhook(db *sqlx.DB, i18n *i18n.I18n, dialControl ssrf.Control) *webhoo
 		DialControl:   dialControl,
 		MaxRetries:    ko.Int("webhook.max_retries"),
 		RetryBackoff:  ko.Duration("webhook.retry_backoff"),
+		PollInterval:  ko.Duration("webhook.poll_interval"),
+		Retention:     ko.Duration("webhook.delivery_retention"),
 	})
 	if err != nil {
 		log.Fatalf("error initializing webhook manager: %v", err)
@@ -1345,13 +1410,13 @@ func initNotifDispatcher(userNotification *notifier.UserNotificationManager, pre
 // initLogger initializes a logf logger.
 func initLogger(src string) *logf.Logger {
 	lvl, env := ko.MustString("app.log_level"), ko.MustString("app.env")
-	lo := logf.New(logf.Opts{
+	lo := newLogger(logf.Opts{
 		Level:                getLogLevel(lvl),
 		EnableColor:          getColor(env),
 		EnableCaller:         true,
 		CallerSkipFrameCount: 3,
 		DefaultFields:        []any{"sc", src},
-	})
+	}, src)
 	return &lo
 }
 
@@ -1380,6 +1445,23 @@ func getLogLevel(lvl string) logf.Level {
 	}
 }
 
+// initLoginLockout reads [rate_limit.login_lockout]: by default 10 failed sign-ins within
+// 15 minutes lock the account until those 15 minutes have passed.
+func initLoginLockout(rd *redis.Client) *ratelimit.Lockout {
+	maxAttempts := 10
+	window := 15 * time.Minute
+	if ko.Exists("rate_limit.login_lockout.max_attempts") {
+		maxAttempts = ko.Int("rate_limit.login_lockout.max_attempts")
+	}
+	if d := ko.Duration("rate_limit.login_lockout.window"); d > 0 {
+		window = d
+	}
+	if maxAttempts <= 0 {
+		log.Printf("WARNING: account lockout after failed sign-ins is disabled")
+	}
+	return ratelimit.NewLockout(rd, maxAttempts, window)
+}
+
 // initRateLimit initializes the rate limiter with default rules.
 // Defaults are used unless overridden in config.toml under [rate_limit.<name>].
 func initRateLimit(redisClient *redis.Client, clientIPHeader string) *ratelimit.Limiter {
@@ -1393,6 +1475,7 @@ func initRateLimit(redisClient *redis.Client, clientIPHeader string) *ratelimit.
 		{"auth", 30},
 		{"public", 100},
 		{"media", 300},
+		{"api", 600},
 	}
 
 	for _, d := range defaults {

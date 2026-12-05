@@ -156,7 +156,18 @@ const login = (data) => http.post(`/api/v1/auth/login`, data, {
     'Content-Type': 'application/json'
   }
 })
+const loginTwoFactor = (data) => http.post(`/api/v1/auth/login/2fa`, data, {
+  headers: {
+    'Content-Type': 'application/json'
+  }
+})
 const logout = () => http.post(`/api/v1/auth/logout`)
+const getTwoFactorStatus = () => http.get(`/api/v1/agents/me/2fa`)
+const beginTwoFactorSetup = () => http.post(`/api/v1/agents/me/2fa/setup`)
+const enableTwoFactor = (data) => http.post(`/api/v1/agents/me/2fa/enable`, data)
+const disableTwoFactor = (data) => http.post(`/api/v1/agents/me/2fa/disable`, data)
+const regenerateRecoveryCodes = (data) => http.post(`/api/v1/agents/me/2fa/recovery-codes`, data)
+const resetAgentTwoFactor = (id) => http.delete(`/api/v1/agents/${id}/2fa`)
 const getAutomationRules = (type) =>
   http.get(`/api/v1/automations/rules`, {
     params: { type: type }
@@ -222,6 +233,7 @@ const blockContact = (id, data) => http.put(`/api/v1/contacts/${id}/block`, data
     'Content-Type': 'application/json'
   }
 })
+const mergeContact = (id, data) => http.post(`/api/v1/contacts/${id}/merge`, data)
 const deleteContact = (id) => http.delete(`/api/v1/contacts/${id}`)
 const exportContact = (id) => http.get(`/api/v1/contacts/${id}/export`, { responseType: 'blob' })
 const getTeam = (id) => http.get(`/api/v1/teams/${id}`)
@@ -409,8 +421,11 @@ const getOverviewSLA = (params) => http.get('/api/v1/reports/overview/sla', { pa
 const getOverviewCSAT = (params) => http.get('/api/v1/reports/overview/csat', { params })
 const getOverviewMessageVolume = (params) => http.get('/api/v1/reports/overview/messages', { params })
 const getOverviewTagDistribution = (params) => http.get('/api/v1/reports/overview/tags', { params })
+const getOverviewHeatmap = (params) => http.get('/api/v1/reports/overview/heatmap', { params })
+const getReportBreakdown = (params) => http.get('/api/v1/reports/breakdown', { params })
 const getLanguage = (lang) => http.get(`/api/v1/lang/${lang}`)
 const getAvailableLanguages = () => http.get('/api/v1/lang')
+const getAPIInboxCredentials = (id) => http.get(`/api/v1/inboxes/${id}/api-credentials`)
 const createInbox = (data) =>
   http.post('/api/v1/inboxes', data, {
     headers: {
@@ -619,6 +634,10 @@ const updateWebhook = (id, data) =>
 const deleteWebhook = (id) => http.delete(`/api/v1/webhooks/${id}`)
 const toggleWebhook = (id) => http.put(`/api/v1/webhooks/${id}/toggle`)
 const testWebhook = (id) => http.post(`/api/v1/webhooks/${id}/test`)
+const getWebhookDeliveries = (id, params) =>
+  http.get(`/api/v1/webhooks/${id}/deliveries`, { params })
+const retryWebhookDelivery = (id, deliveryId) =>
+  http.post(`/api/v1/webhooks/${id}/deliveries/${deliveryId}/retry`)
 
 const getContextLinks = () => http.get('/api/v1/context-links')
 const getContextLink = (id) => http.get(`/api/v1/context-links/${id}`)
@@ -670,6 +689,13 @@ export default {
  getCampaignStats,
   login,
   logout,
+  loginTwoFactor,
+  getTwoFactorStatus,
+  beginTwoFactorSetup,
+  enableTwoFactor,
+  disableTwoFactor,
+  regenerateRecoveryCodes,
+  resetAgentTwoFactor,
   deleteUser,
   importAgents,
   getAgentImportStatus,
@@ -719,6 +745,8 @@ export default {
   getOverviewCSAT,
   getOverviewMessageVolume,
   getOverviewTagDistribution,
+  getOverviewHeatmap,
+  getReportBreakdown,
   getConversationMessage,
   getConversationMessages,
   getConversationTranscript,
@@ -756,6 +784,7 @@ export default {
   deleteMessage,
   createUser,
   createInbox,
+  getAPIInboxCredentials,
   updateInbox,
   deleteInbox,
   toggleInbox,
@@ -877,6 +906,7 @@ export default {
   searchConversations,
   searchMessages,
   searchContacts,
+  mergeContact,
   removeAssignee,
   getContacts,
   getContact,
@@ -902,6 +932,8 @@ export default {
   deleteWebhook,
   toggleWebhook,
   testWebhook,
+  getWebhookDeliveries,
+  retryWebhookDelivery,
   getContextLinks,
   getContextLink,
   createContextLink,

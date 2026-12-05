@@ -272,6 +272,11 @@ SELECT channel, identifier FROM contact_channel_identities WHERE contact_id = $1
 -- name: get-channel-identity
 SELECT identifier FROM contact_channel_identities WHERE contact_id = $1 AND channel = $2::channels ORDER BY id LIMIT 1;
 
+-- name: get-channel-identity-with-prefix
+SELECT identifier FROM contact_channel_identities
+WHERE contact_id = $1 AND channel = $2::channels AND starts_with(identifier, $3)
+ORDER BY id LIMIT 1;
+
 -- name: insert-channel-identity
 INSERT INTO contact_channel_identities (contact_id, channel, identifier)
 VALUES ($1, $2::channels, $3)
@@ -616,3 +621,104 @@ SELECT jsonb_build_object(
         WHERE c.contact_id = $1
     )
 );
+
+-- name: get-two-factor
+SELECT secret, enabled_at, last_used_step,
+    (SELECT COUNT(*) FROM user_recovery_codes r WHERE r.user_id = $1 AND r.used_at IS NULL) AS recovery_codes_left
+FROM user_two_factor WHERE user_id = $1;
+
+-- name: begin-two-factor
+-- Stores a new secret for a user still setting up two-factor; refused once it is enabled.
+INSERT INTO user_two_factor (user_id, secret) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET secret = EXCLUDED.secret, created_at = NOW(), last_used_step = 0
+WHERE user_two_factor.enabled_at IS NULL
+RETURNING user_id;
+
+-- name: enable-two-factor
+UPDATE user_two_factor SET enabled_at = NOW(), last_used_step = $2
+WHERE user_id = $1 AND enabled_at IS NULL;
+
+-- name: use-two-factor-step
+-- Records the step a code was accepted for; no row when that step (or a later one) was used.
+UPDATE user_two_factor SET last_used_step = $2
+WHERE user_id = $1 AND enabled_at IS NOT NULL AND last_used_step < $2
+RETURNING user_id;
+
+-- name: use-recovery-code
+UPDATE user_recovery_codes SET used_at = NOW()
+WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+RETURNING id;
+
+-- name: delete-recovery-codes
+DELETE FROM user_recovery_codes WHERE user_id = $1;
+
+-- name: insert-recovery-code
+INSERT INTO user_recovery_codes (user_id, code_hash) VALUES ($1, $2);
+
+-- name: delete-two-factor
+DELETE FROM user_two_factor WHERE user_id = $1;
+
+-- name: lock-contacts-for-merge
+-- Locks the contact kept ($1) and the one merged into it ($2), in id order to avoid deadlocks.
+SELECT id, type FROM users
+WHERE id IN ($1, $2) AND type IN ('contact', 'visitor') AND deleted_at IS NULL
+ORDER BY id
+FOR UPDATE;
+
+-- name: merge-contact-into
+-- Moves everything of contact $2 to contact $1, fills $1's empty fields from $2 and deletes $2.
+WITH transfer_campaigns AS (
+    UPDATE widget_campaign_deliveries SET contact_id = $1 WHERE contact_id = $2
+    RETURNING id
+), moved_conversations AS (
+    -- One UPDATE per row: a statement applies only one change to each row.
+    UPDATE conversations SET
+        contact_id = CASE WHEN contact_id = $2 THEN $1 ELSE contact_id END,
+        last_message_sender_id = CASE WHEN last_message_sender_id = $2 THEN $1 ELSE last_message_sender_id END,
+        last_interaction_sender_id = CASE WHEN last_interaction_sender_id = $2 THEN $1 ELSE last_interaction_sender_id END,
+        updated_at = NOW()
+    WHERE contact_id = $2 OR last_message_sender_id = $2 OR last_interaction_sender_id = $2
+    RETURNING id, contact_id
+), transfer_conversations AS (
+    SELECT id FROM moved_conversations WHERE contact_id = $1
+), transfer_messages AS (
+    UPDATE conversation_messages SET sender_id = $1 WHERE sender_id = $2
+    RETURNING id
+), transfer_participants AS (
+    UPDATE conversation_participants p SET user_id = $1
+    WHERE p.user_id = $2 AND NOT EXISTS (
+        SELECT 1 FROM conversation_participants q WHERE q.user_id = $1 AND q.conversation_id = p.conversation_id
+    )
+    RETURNING id
+), transfer_notes AS (
+    UPDATE contact_notes SET contact_id = $1 WHERE contact_id = $2
+    RETURNING id
+), transfer_identities AS (
+    UPDATE contact_channel_identities SET contact_id = $1, updated_at = NOW() WHERE contact_id = $2
+    RETURNING id
+), removed AS (
+    -- Deleted first: "filled" reads its row, so the e-mail can move without a unique clash.
+    DELETE FROM users WHERE id = $2
+    RETURNING *
+), filled AS (
+    UPDATE users u SET
+        email = COALESCE(u.email, CASE WHEN u.external_user_id IS NULL AND src.external_user_id IS NULL THEN src.email END),
+        last_name = COALESCE(NULLIF(u.last_name, ''), src.last_name),
+        phone_number_country_code = COALESCE(u.phone_number_country_code, src.phone_number_country_code),
+        phone_number = COALESCE(u.phone_number, src.phone_number),
+        country = COALESCE(u.country, src.country),
+        avatar_url = COALESCE(u.avatar_url, src.avatar_url),
+        external_user_id = COALESCE(u.external_user_id, src.external_user_id),
+        custom_attributes = src.custom_attributes || u.custom_attributes,
+        type = CASE WHEN u.type = 'contact' OR src.type = 'contact' THEN 'contact'::user_type ELSE u.type END,
+        updated_at = NOW()
+    FROM removed src
+    WHERE u.id = $1
+    RETURNING u.id
+)
+SELECT
+    (SELECT COUNT(*) FROM transfer_conversations) AS conversations,
+    (SELECT COUNT(*) FROM transfer_messages) AS messages,
+    (SELECT COUNT(*) FROM transfer_notes) AS notes,
+    (SELECT COUNT(*) FROM transfer_identities) AS identities,
+    (SELECT COUNT(*) FROM removed) AS removed;

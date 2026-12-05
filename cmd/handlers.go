@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	metaChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/meta"
 	"mime"
 	"net/http"
 	"path"
@@ -25,6 +26,7 @@ const (
 func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	// Authentication.
 	g.POST("/api/v1/auth/login", rateLimit(sessionLogin(handleLogin), "auth"))
+	g.POST("/api/v1/auth/login/2fa", rateLimit(sessionLogin(handleTwoFactorLogin), "auth"))
 	g.POST("/api/v1/auth/logout", auth(handleLogout))
 	g.GET("/api/v1/oidc/{id}/login", rateLimit(handleOIDCLogin, "auth"))
 	g.GET("/api/v1/oidc/{id}/finish", rateLimit(sessionLogin(handleOIDCCallback), "auth"))
@@ -142,6 +144,11 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/api/v1/agents/me/teams", auth(handleGetCurrentAgentTeams))
 	g.PUT("/api/v1/agents/me/availability", auth(handleUpdateAgentAvailability))
 	g.DELETE("/api/v1/agents/me/avatar", auth(clearsHCCache(handleDeleteCurrentAgentAvatar)))
+	g.GET("/api/v1/agents/me/2fa", auth(handleGetTwoFactorStatus))
+	g.POST("/api/v1/agents/me/2fa/setup", auth(handleBeginTwoFactorSetup))
+	g.POST("/api/v1/agents/me/2fa/enable", rateLimit(auth(handleEnableTwoFactor), "auth"))
+	g.POST("/api/v1/agents/me/2fa/disable", rateLimit(auth(handleDisableTwoFactor), "auth"))
+	g.POST("/api/v1/agents/me/2fa/recovery-codes", rateLimit(auth(handleRegenerateRecoveryCodes), "auth"))
 
 	g.GET("/api/v1/agents/compact", auth(handleGetAgentsCompact))
 	g.GET("/api/v1/agents", perm(handleGetAgents, "users:manage"))
@@ -153,6 +160,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/api/v1/agents/import/status", perm(handleGetAgentImportStatus, "users:manage"))
 	g.POST("/api/v1/agents/{id}/api-key", perm(handleGenerateAPIKey, "users:manage"))
 	g.DELETE("/api/v1/agents/{id}/api-key", perm(handleRevokeAPIKey, "users:manage"))
+	g.DELETE("/api/v1/agents/{id}/2fa", perm(handleResetAgentTwoFactor, "users:manage"))
 	g.POST("/api/v1/agents/reset-password", rateLimit(tryAuth(handleResetPassword), "auth"))
 	g.POST("/api/v1/agents/set-password", rateLimit(tryAuth(sessionChange(handleSetPassword)), "auth"))
 
@@ -164,6 +172,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.PUT("/api/v1/contacts/{id}/block", perm(handleBlockContact, "contacts:block"))
 	g.DELETE("/api/v1/contacts/{id}", perm(handleDeleteContact, "contacts:delete"))
 	g.GET("/api/v1/contacts/{id}/export", perm(handleExportContact, "contacts:export"))
+	g.POST("/api/v1/contacts/{id}/merge", perm(handleMergeContact, "contacts:delete"))
 
 	// Contact notes.
 	g.GET("/api/v1/contacts/{id}/notes", perm(handleGetContactNotes, "contact_notes:read"))
@@ -192,6 +201,7 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/api/v1/inboxes", auth(handleGetInboxes))
 	g.GET("/api/v1/inboxes/{id}/campaign-stats", perm(handleCampaignStats, "inboxes:manage"))
 	g.GET("/api/v1/inboxes/{id}", perm(handleGetInbox, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/{id}/api-credentials", perm(handleGetAPIInboxCredentials, "inboxes:manage"))
 	g.POST("/api/v1/inboxes", perm(handleCreateInbox, "inboxes:manage"))
 	g.PUT("/api/v1/inboxes/{id}/toggle", perm(handleToggleInbox, "inboxes:manage"))
 	g.PUT("/api/v1/inboxes/{id}", perm(handleUpdateInbox, "inboxes:manage"))
@@ -218,6 +228,8 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.DELETE("/api/v1/webhooks/{id}", perm(handleDeleteWebhook, "webhooks:manage"))
 	g.PUT("/api/v1/webhooks/{id}/toggle", perm(handleToggleWebhook, "webhooks:manage"))
 	g.POST("/api/v1/webhooks/{id}/test", perm(handleTestWebhook, "webhooks:manage"))
+	g.GET("/api/v1/webhooks/{id}/deliveries", perm(handleGetWebhookDeliveries, "webhooks:manage"))
+	g.POST("/api/v1/webhooks/{id}/deliveries/{delivery_id}/retry", perm(handleRetryWebhookDelivery, "webhooks:manage"))
 
 	// Context Links.
 	g.GET("/api/v1/context-links", perm(handleGetContextLinks, "context_links:manage"))
@@ -236,6 +248,8 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/api/v1/reports/overview/csat", perm(handleOverviewCSAT, "reports:manage"))
 	g.GET("/api/v1/reports/overview/messages", perm(handleOverviewMessageVolume, "reports:manage"))
 	g.GET("/api/v1/reports/overview/tags", perm(handleOverviewTagDistribution, "reports:manage"))
+	g.GET("/api/v1/reports/overview/heatmap", perm(handleOverviewHeatmap, "reports:manage"))
+	g.GET("/api/v1/reports/breakdown", perm(handleReportBreakdown, "reports:manage"))
 
 	// Templates.
 	g.GET("/api/v1/templates", perm(handleGetTemplates, "templates:manage"))
@@ -304,6 +318,9 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.DELETE("/api/v1/ai/assistants/{id}", perm(clearsHCCache(handleDeleteAIAssistant), "ai:manage"))
 	g.POST("/api/v1/ai/assistants/{id}/preview", perm(handleAIAssistantPreview, "ai:manage"))
 	g.GET("/api/v1/ai/assistants/{id}/stats", perm(handleGetAIAssistantStats, "ai:manage"))
+
+	// External bots act on the conversations assigned to them with their own token.
+	g.POST("/api/v1/bot/conversations/{uuid}/actions", handleBotAction)
 
 	// AI FAQ learning: review queue for suggestions mined from resolved conversations + on/off setting.
 	g.GET("/api/v1/ai/faq-suggestions", perm(handleGetAIFaqSuggestions, "ai:manage"))
@@ -402,8 +419,17 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/webhooks/whatsapp/{inbox_id}", rateLimit(handleWhatsAppWebhookVerify, "public"))
 	g.POST("/webhooks/whatsapp/{inbox_id}", handleWhatsAppWebhookEvent)
 
+	// API inboxes: an external system posts its customers' messages with the inbox token.
+	g.POST("/api/v1/channels/api/{uuid}/messages", handleAPIInboundMessage)
+
 	// Telegram (webhook mode).
 	g.POST("/webhooks/telegram/{inbox_id}", handleTelegramWebhook)
+
+	// Facebook Messenger and Instagram.
+	g.GET("/webhooks/messenger/{inbox_id}", rateLimit(handleMetaWebhookVerify(metaChannel.ChannelMessenger), "public"))
+	g.POST("/webhooks/messenger/{inbox_id}", handleMetaWebhookEvent(metaChannel.ChannelMessenger))
+	g.GET("/webhooks/instagram/{inbox_id}", rateLimit(handleMetaWebhookVerify(metaChannel.ChannelInstagram), "public"))
+	g.POST("/webhooks/instagram/{inbox_id}", handleMetaWebhookEvent(metaChannel.ChannelInstagram))
 
 	g.GET("/api/v1/whatsapp/contacts/{contact_id}/open-conversation", perm(handleGetWhatsAppOpenConversation, "conversations:read"))
 
@@ -693,7 +719,8 @@ func sendErrorEnvelope(r *fastglue.Request, err error) error {
 // healthCheckTimeout bounds the database ping, so a hung connection fails the check instead of stalling it.
 const healthCheckTimeout = 3 * time.Second
 
-// handleHealthCheck handles the health check endpoint. It reports healthy only while the database answers.
+// handleHealthCheck handles the health check endpoint. It reports healthy only while the database
+// and Redis (sessions, cache, queues) answer.
 func handleHealthCheck(r *fastglue.Request) error {
 	app := r.Context.(*App)
 
@@ -702,6 +729,12 @@ func handleHealthCheck(r *fastglue.Request) error {
 	if err := app.db.PingContext(ctx); err != nil {
 		app.lo.Error("health check: database unreachable", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "database unreachable", nil, envelope.GeneralError)
+	}
+	if app.redis != nil {
+		if err := app.redis.Ping(ctx).Err(); err != nil {
+			app.lo.Error("health check: redis unreachable", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "redis unreachable", nil, envelope.GeneralError)
+		}
 	}
 	return r.SendEnvelope(true)
 }

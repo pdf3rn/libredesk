@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,9 +62,13 @@ type Manager struct {
 	db           *sqlx.DB
 	agentCache   map[int]cachedAgent
 	agentCacheMu sync.RWMutex
+	// onInvalidate, when set, tells the other instances to drop their cached agents (id 0 means all).
+	onInvalidate func(id int)
 
 	lastActiveFlushAt   map[int]time.Time
 	lastActiveFlushAtMu sync.Mutex
+
+	encryptionKey string
 }
 
 type cachedAgent struct {
@@ -75,6 +80,8 @@ type cachedAgent struct {
 type Opts struct {
 	DB *sqlx.DB
 	Lo *logf.Logger
+	// EncryptionKey encrypts two-factor secrets at rest.
+	EncryptionKey string
 }
 
 // queries contains prepared SQL queries.
@@ -119,6 +126,7 @@ type queries struct {
 	GetContactIDByChannelIdentity    *sqlx.Stmt `query:"get-contact-id-by-channel-identity"`
 	GetChannelIdentitiesByContact    *sqlx.Stmt `query:"get-channel-identities-by-contact"`
 	GetChannelIdentity               *sqlx.Stmt `query:"get-channel-identity"`
+	GetChannelIdentityWithPrefix     *sqlx.Stmt `query:"get-channel-identity-with-prefix"`
 	InsertChannelIdentity            *sqlx.Stmt `query:"insert-channel-identity"`
 	UpdateChannelIdentity            *sqlx.Stmt `query:"update-channel-identity"`
 	UpsertContactWithChannelIdentity *sqlx.Stmt `query:"upsert-contact-with-channel-identity"`
@@ -139,6 +147,18 @@ type queries struct {
 	MergeVisitorToContact *sqlx.Stmt `query:"merge-visitor-to-contact"`
 	DeleteContact         *sqlx.Stmt `query:"delete-contact"`
 	ExportContactData     *sqlx.Stmt `query:"export-contact-data"`
+
+	GetTwoFactor        *sqlx.Stmt `query:"get-two-factor"`
+	BeginTwoFactor      *sqlx.Stmt `query:"begin-two-factor"`
+	EnableTwoFactor     *sqlx.Stmt `query:"enable-two-factor"`
+	UseTwoFactorStep    *sqlx.Stmt `query:"use-two-factor-step"`
+	UseRecoveryCode     *sqlx.Stmt `query:"use-recovery-code"`
+	DeleteRecoveryCodes *sqlx.Stmt `query:"delete-recovery-codes"`
+	InsertRecoveryCode  *sqlx.Stmt `query:"insert-recovery-code"`
+	DeleteTwoFactor     *sqlx.Stmt `query:"delete-two-factor"`
+
+	LockContactsForMerge *sqlx.Stmt `query:"lock-contacts-for-merge"`
+	MergeContactInto     *sqlx.Stmt `query:"merge-contact-into"`
 }
 
 // New creates and returns a new instance of the Manager.
@@ -154,6 +174,7 @@ func New(i18n *i18n.I18n, opts Opts) (*Manager, error) {
 		db:                opts.DB,
 		agentCache:        make(map[int]cachedAgent),
 		lastActiveFlushAt: make(map[int]time.Time),
+		encryptionKey:     opts.EncryptionKey,
 	}, nil
 }
 
@@ -351,7 +372,7 @@ func (u *Manager) SetResetPasswordToken(id int) (string, error) {
 // ResetPassword sets a password for a given user's reset password token and returns the user ID.
 func (u *Manager) ResetPassword(token, password string) (int, error) {
 	if !IsStrongPassword(password) {
-		return 0, envelope.NewError(envelope.InputError, "Password is not strong enough, "+PasswordHint, nil)
+		return 0, envelope.NewError(envelope.InputError, u.i18n.Ts("globals.messages.strongPassword", "min", strconv.Itoa(minPassword), "max", strconv.Itoa(maxPassword)), nil)
 	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {

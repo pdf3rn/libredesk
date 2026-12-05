@@ -19,6 +19,7 @@
             </SelectContent>
           </Select>
           <p class="ui-description">{{ t('admin.ai.presetHint') }}</p>
+          <p v-if="isDeepSeek" class="ui-description">{{ t('admin.ai.deepseekHint') }}</p>
         </div>
 
         <FormGrid class="provider-grid"
@@ -146,7 +147,7 @@
 import FormGrid from '@shared-ui/components/FormGrid.vue'
 import { ref, computed, onMounted } from 'vue'
 import { useForm } from 'vee-validate'
-import { toTypedSchema } from '@vee-validate/zod'
+import { toTypedSchema } from '@shared-ui/lib/zodSchema'
 import * as z from 'zod'
 import { Button } from '@shared-ui/components/ui/button/index.js'
 import { Input } from '@shared-ui/components/ui/input/index.js'
@@ -194,6 +195,9 @@ const formLoading = ref(false)
 const testLoading = ref(false)
 const hasApiKey = ref(false)
 const selectedPreset = ref('')
+// The provider is "deepseek" only for the DeepSeek preset; everything else is OpenAI-compatible.
+const provider = ref('openai')
+const isDeepSeek = computed(() => provider.value === 'deepseek')
 
 // Sensible starting values shown when a provider has none saved yet.
 // Temperature stays blank: some models reject non-default values, so the provider default is the safe start.
@@ -216,6 +220,16 @@ const completionPresets = [
     label: 'Anthropic (Claude)',
     base_url: 'https://api.anthropic.com/v1',
     model: 'claude-sonnet-4-6'
+  },
+  {
+    value: 'deepseek',
+    label: 'DeepSeek',
+    provider: 'deepseek',
+    base_url: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    // deepseek-flash reads images; "none" answers without the slower thinking mode.
+    vision: true,
+    reasoning_effort: 'none'
   },
   {
     value: 'openrouter',
@@ -271,6 +285,9 @@ const presets = computed(() => (props.showEmbeddingFields ? embeddingPresets : c
 const applyPreset = (value) => {
   const preset = presets.value.find((p) => p.value === value)
   if (!preset) return
+  provider.value = preset.provider || 'openai'
+  if (preset.vision != null) form.setFieldValue('vision', preset.vision)
+  if (preset.reasoning_effort != null) form.setFieldValue('reasoning_effort', preset.reasoning_effort)
   form.setFieldValue('base_url', preset.base_url)
   form.setFieldValue('model', preset.model)
   if (props.showEmbeddingFields && preset.dimensions != null) {
@@ -293,7 +310,7 @@ const isPositiveInt = (v) => {
 const form = useForm({
   validationSchema: toTypedSchema(
     z.object({
-      model: z.string({ required_error: t('globals.messages.required') }).min(1, {
+      model: z.string({ error: t('globals.messages.required') }).min(1, {
         message: t('globals.messages.required')
       }),
       base_url: z.string().optional(),
@@ -330,6 +347,8 @@ onMounted(async () => {
     const resp = await api.getAIConfig(props.type)
     const data = resp.data.data || {}
     hasApiKey.value = !!data.has_api_key
+    provider.value = data.provider === 'deepseek' && props.showCompletionFields ? 'deepseek' : 'openai'
+    if (isDeepSeek.value) selectedPreset.value = 'deepseek'
     // Defaults only seed a provider with nothing saved; on a saved one an absent value was cleared on purpose.
     const configured = !!(data.model || data.base_url || data.has_api_key)
     const seed = configured ? { temperature: '', maxTokens: '', dimensions: '' } : fieldDefaults
@@ -358,6 +377,7 @@ onMounted(async () => {
 
 const buildPayload = (values) => {
   const payload = {
+    provider: provider.value,
     model: values.model,
     base_url: values.base_url || ''
   }

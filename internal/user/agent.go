@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,17 +67,36 @@ func (u *Manager) GetAgentCachedOrLoad(id int) (models.User, error) {
 
 // InvalidateAgentCache drops a single agent from the cache.
 func (u *Manager) InvalidateAgentCache(id int) {
-	u.lo.Debug("invalidating agent cache", "agent_id", id)
-	u.agentCacheMu.Lock()
-	defer u.agentCacheMu.Unlock()
-	delete(u.agentCache, id)
+	u.DropCachedAgent(id)
+	if u.onInvalidate != nil {
+		u.onInvalidate(id)
+	}
 }
 
 // InvalidateAllAgentCache clears the entire agent cache.
 func (u *Manager) InvalidateAllAgentCache() {
+	u.DropCachedAgent(0)
+	if u.onInvalidate != nil {
+		u.onInvalidate(0)
+	}
+}
+
+// SetCacheInvalidationHook sets a function called after every agent cache invalidation, so
+// other instances can drop their copies with DropCachedAgent. id 0 means every agent.
+func (u *Manager) SetCacheInvalidationHook(fn func(id int)) {
+	u.onInvalidate = fn
+}
+
+// DropCachedAgent removes an agent from this instance's cache only, or every agent when id is 0.
+func (u *Manager) DropCachedAgent(id int) {
 	u.agentCacheMu.Lock()
 	defer u.agentCacheMu.Unlock()
-	u.agentCache = make(map[int]cachedAgent)
+	if id == 0 {
+		u.agentCache = make(map[int]cachedAgent)
+		return
+	}
+	u.lo.Debug("invalidating agent cache", "agent_id", id)
+	delete(u.agentCache, id)
 }
 
 // GetAgentsCompact returns agents and AI assistants matching search, all of them when pageSize is 0.
@@ -134,7 +154,7 @@ func (u *Manager) UpdateAgent(id int, firstName, lastName, email string, roles [
 	// Set password?
 	if newPassword != "" {
 		if !IsStrongPassword(newPassword) {
-			return envelope.NewError(envelope.InputError, PasswordHint, nil)
+			return envelope.NewError(envelope.InputError, u.i18n.Ts("globals.messages.strongPassword", "min", strconv.Itoa(minPassword), "max", strconv.Itoa(maxPassword)), nil)
 		}
 		hashedPassword, err = bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 		if err != nil {

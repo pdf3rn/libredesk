@@ -43,6 +43,20 @@
         :isLoading="isLoading"
         v-else-if="inbox.channel === 'telegram'"
       />
+      <ApiInboxForm
+        :initialValues="inbox"
+        :submitForm="submitForm"
+        :isLoading="isLoading"
+        v-else-if="inbox.channel === 'api'"
+      />
+      <MetaInboxForm
+        :key="inbox.channel"
+        :channel="inbox.channel"
+        :initial-values="inbox"
+        :submitForm="submitForm"
+        :isLoading="isLoading"
+        v-else-if="inbox.channel === 'messenger' || inbox.channel === 'instagram'"
+      />
     </div>
   </LoadingOverlay>
 </template>
@@ -54,6 +68,8 @@ import EmailInboxForm from '@/features/admin/inbox/EmailInboxForm.vue'
 import LivechatInboxForm from '@/features/admin/inbox/LivechatInboxForm.vue'
 import WhatsAppInboxForm from '@/features/admin/inbox/WhatsAppInboxForm.vue'
 import TelegramInboxForm from '@/features/admin/inbox/TelegramInboxForm.vue'
+import ApiInboxForm from '@/features/admin/inbox/ApiInboxForm.vue'
+import MetaInboxForm from '@/features/admin/inbox/MetaInboxForm.vue'
 import { CustomBreadcrumb } from '@shared-ui/components/ui/breadcrumb/index.js'
 import CopyButton from '@/components/button/CopyButton.vue'
 import LoadingOverlay from '@main/components/layout/LoadingOverlay.vue'
@@ -161,6 +177,31 @@ const submitForm = (values) => {
     // Emptying a masked token makes the backend keep the stored one.
     if (payload.config.bot_token?.includes('•')) {
       payload.config.bot_token = ''
+    }
+  } else if (inbox.value.channel === 'api') {
+    // The token and secret are kept by the backend.
+    payload = {
+      name: values.name,
+      channel: inbox.value.channel,
+      enabled: values.enabled,
+      csat_enabled: false,
+      prompt_tags_on_reply: values.prompt_tags_on_reply,
+      reopen_window_hours: values.reopen_window_hours,
+      config: { webhook_url: values.config.webhook_url }
+    }
+  } else if (inbox.value.channel === 'messenger' || inbox.value.channel === 'instagram') {
+    payload = {
+      name: values.name,
+      channel: inbox.value.channel,
+      enabled: values.enabled,
+      csat_enabled: false,
+      prompt_tags_on_reply: values.prompt_tags_on_reply,
+      reopen_window_hours: values.reopen_window_hours,
+      config: { ...values.config, verify_token: inbox.value.config?.verify_token || '' }
+    }
+    // Emptying a masked secret makes the backend keep the stored one.
+    for (const field of ['access_token', 'app_secret']) {
+      if (payload.config[field]?.includes('•')) payload.config[field] = ''
     }
   }
 

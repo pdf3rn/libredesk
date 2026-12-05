@@ -1,0 +1,365 @@
+# Robustez: cambios respecto a libredesk original
+
+Esta copia de libredesk incorpora mejoras de fiabilidad y escalado inspiradas en cómo está construido Chatwoot. Este documento resume qué cambia y cómo se configura, fase a fase.
+
+## Fase 1: fiabilidad de una instancia
+
+### Webhooks persistentes
+
+Antes, las entregas de webhooks y sus reintentos vivían en memoria y se perdían al reiniciar. Ahora:
+
+- Cada evento se guarda en la tabla `webhook_deliveries` **antes** de enviarse, una fila por webhook suscrito.
+- Un despachador reclama las entregas pendientes con `FOR UPDATE SKIP LOCKED`, así que varias instancias pueden enviar sin duplicar.
+- Los errores de red y las respuestas 408, 425, 429 y 5xx se reintentan con espera creciente (5 s, 10 s, 20 s…, máximo 10 min). Los demás códigos marcan la entrega como fallida.
+- Un reintento conserva el cuerpo, la firma y `X-Libredesk-Delivery-Id`; `X-Libredesk-Delivery-Attempt` indica el número de intento.
+- Si se edita el webhook después de un intento, los reintentos pendientes se cancelan (comportamiento anterior).
+- Si una instancia cae con una entrega reclamada, el bloqueo caduca y otra la reintenta.
+- **Registro de entregas** en Admin → Integraciones → Webhooks → editar: estado, intentos, último código HTTP y botón para reintentar a mano las fallidas o canceladas.
+- API: `GET /api/v1/webhooks/{id}/deliveries?status=&page=&page_size=` y `POST /api/v1/webhooks/{id}/deliveries/{delivery_id}/retry` (permiso `webhooks:manage`).
+
+Configuración (`[webhook]`):
+
+| Clave | Por defecto | Qué hace |
+|---|---|---|
+| `max_retries` | 3 | Reintentos tras el primer intento. |
+| `retry_backoff` | 5s | Primera espera; se duplica en cada reintento. |
+| `poll_interval` | 1s | Cada cuánto se buscan entregas programadas o creadas por otras instancias. |
+| `delivery_retention` | 168h | Cuánto se conservan las entregas terminadas en el registro. |
+
+### Reintento automático de mensajes salientes
+
+Antes, un fallo al enviar dejaba el mensaje como `failed` y había que reintentarlo a mano. Ahora, si el error es **transitorio**, el mensaje sigue `pending` y se reintenta solo:
+
+- Transitorios: errores de red y timeouts, 429 y 5xx de Telegram y WhatsApp (respetando `retry_after`), respuestas SMTP 4xx.
+- Permanentes (se marcan `failed` al momento): datos inválidos, destinatario rechazado, SMTP 5xx, 4xx de las APIs.
+- El orden se mantiene: mientras el mensaje más antiguo de una conversación espera su reintento, los siguientes de esa conversación también esperan.
+- El reintento manual desde la interfaz reinicia el contador.
+
+Configuración (`[message]`):
+
+| Clave | Por defecto | Qué hace |
+|---|---|---|
+| `send_max_retries` | 5 | Reintentos antes de marcar `failed`. 0 los desactiva. |
+| `send_retry_backoff` | 30s | Primera espera; se duplica (30 s, 1 min, 2 min…), máximo 30 min. |
+
+Si el proveedor aceptó el mensaje pero la respuesta se perdió (timeout), el reintento puede duplicarlo; es el mismo compromiso "al menos una vez" de Chatwoot/Sidekiq.
+
+### `/health` comprueba Redis
+
+`GET /health` responde 503 si no contesta Postgres **o** Redis (sesiones, caché y colas dependen de él).
+
+### Métricas Prometheus
+
+Endpoint `/metrics` en un puerto aparte, para no exponerlo junto a la aplicación:
+
+```toml
+[app.metrics]
+enabled = true
+address = "127.0.0.1:9100"
+token = ""   # opcional: Prometheus envía Authorization: Bearer <token>
+```
+
+Métricas principales:
+
+- `libredesk_outgoing_messages_total{channel,result}` (sent, retry, failed) y `libredesk_outgoing_message_send_seconds`.
+- `libredesk_webhook_deliveries_total{result}` y `libredesk_webhook_deliveries{status}` (pendientes y fallidas en 24 h).
+- `libredesk_message_queue_depth{queue}`, `libredesk_websocket_clients`, `libredesk_db_connections{state}`.
+- `libredesk_http_requests_total{method,status}` y `libredesk_http_request_seconds`.
+- Memoria, goroutines y tiempo en marcha del proceso.
+
+### Qué ya era fiable y no cambia
+
+- **Correo entrante:** el IMAP vuelve a leer los correos recientes y descarta los ya guardados por `Message-ID`, así que un reinicio no pierde correos.
+- **WhatsApp entrante:** ya usaba una cola duradera en Redis Streams.
+- **Notificaciones por correo:** ya se guardaban en la base de datos.
+
+### Actualizar
+
+La migración `v2.10.0-rc.3.2` crea `webhook_deliveries` y añade `send_attempts` y `next_send_at` a `conversation_messages` (sin reescribir la tabla). Se aplica con `libredesk --upgrade`, como siempre.
+
+## Fase 2: calidad en CI
+
+- **Tests con detector de carreras:** el workflow de Go ejecuta `make test GO_TEST_FLAGS=-race`. Todo el suite pasa con `-race`.
+- **Lint:** `.golangci.yml` (golangci-lint v2: errcheck, govet, ineffassign, staticcheck, unused, bodyclose, misspell y gofmt). El CI solo falla por avisos **nuevos** respecto a la base del cambio; los ~68 que ya traía el código original no bloquean. En local: `make lint`. golangci-lint debe compilarse con Go 1.27 (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`), porque los binarios publicados están hechos con una versión anterior y no cargan el módulo.
+- **Seguridad** (`.github/workflows/security.yml`, en cada push/PR a `main` y cada lunes):
+  - `govulncheck`: vulnerabilidades conocidas en dependencias Go que el código llega a usar.
+  - CodeQL para Go y JavaScript/TypeScript.
+  - `pnpm audit` del frontend, de momento **informativo**: las alertas abiertas (vue-i18n, zod) solo se corrigen subiendo de versión mayor (vue-i18n 9 a 11, zod 3 a 4), lo que requiere migrar código.
+- **Dependabot** (`.github/dependabot.yml`): actualizaciones semanales agrupadas de Go y npm, y mensuales de las GitHub Actions.
+
+## Fase 3: varias instancias (escalado horizontal)
+
+Varias instancias pueden compartir la misma base de datos y el mismo Redis detrás de un balanceador, **sin sesiones pegajosas**. Se activa en la configuración:
+
+```toml
+[app.cluster]
+enabled = true
+mode = "all"   # all | web | worker
+```
+
+Sin `[app.cluster]` (o con `enabled = false`) todo funciona como antes, en una sola instancia.
+
+### Qué se comparte entre instancias
+
+- **Websockets de agentes:** los eventos (mensajes nuevos, cambios de conversación, escritura, disponibilidad, expulsión de sesión) viajan por Redis Pub/Sub a todas las instancias, y cada una decide qué agentes **conectados a ella** pueden verlos. Así no se envía a nadie una conversación a la que no tiene acceso.
+- **Widget de chat en vivo:** la respuesta de un agente llega al cliente aunque su widget esté conectado a otra instancia.
+- **Presencia:** un agente con la app abierta en otra instancia no se marca como desconectado al cerrar una pestaña.
+- **Cachés en memoria:** al cambiar ajustes, plantillas, proveedores de inicio de sesión, inboxes, reglas de automatización o agentes (permisos, roles, equipos, desactivación), el resto de instancias recarga su copia al momento. Antes, un agente desactivado podía seguir operando hasta 10 minutos en otra instancia.
+
+### Qué se reparte para no hacerlo dos veces
+
+- **Jobs programados** (autoasignación, SLA y sus avisos, quitar el posponer, correos de continuidad, limpiezas, monitor de disponibilidad, sincronización de plantillas de WhatsApp, embeddings): cada uno corre en **una sola instancia** que mantiene una concesión en Redis. Si esa instancia se para o pierde Redis, otra lo retoma en unos 10-30 segundos. Los disparadores horarios de automatizaciones se ejecutan una vez por hora en todo el clúster.
+- **Buzones IMAP y bots de Telegram por polling:** cada uno lo lee una sola instancia, con el mismo mecanismo de concesión.
+- **Cola de mensajes salientes:** cada instancia **reclama** en la base de datos (`FOR UPDATE SKIP LOCKED`) solo los mensajes que puede enviar ya, durante 5 minutos. Dos instancias nunca reclaman el mismo mensaje, se mantiene el orden dentro de cada conversación, y si una instancia muere a mitad de envío otra lo retoma cuando caduca el reclamo.
+- Los webhooks ya eran seguros con varias instancias desde la fase 1, y WhatsApp entrante usa Redis Streams con grupo de consumidores.
+
+### Modos
+
+- `all` (por defecto): sirve la web y hace trabajo de fondo. Lo normal es tener N instancias iguales.
+- `web`: solo la web (API, websockets, webhooks de canales) y el procesado de lo que recibe. No ejecuta jobs, no lee buzones y no envía la cola saliente.
+- `worker`: jobs, lectura de buzones y envío de la cola saliente, sin servir la web. Con `[app.metrics]` activado, `GET /health` en esa dirección responde `ok` mientras la base de datos y Redis respondan.
+
+Hace falta al menos una instancia `all` o `worker`, o no se enviarán mensajes ni correrán los jobs.
+
+### Actualizar
+
+La migración `v2.10.0-rc.3.3` añade `send_locked_until` a `conversation_messages` (sin reescribir la tabla). Se aplica con `libredesk --upgrade`.
+
+### Verificado
+
+Además de los tests (dos hubs y dos inboxes de chat en vivo sobre un Redis simulado, reclamo concurrente de 8 instancias sobre Postgres, traspaso de jobs y de buzones), se probó con dos binarios reales: un agente con el websocket en la instancia B recibió los cambios de disponibilidad hechos en la A; al parar la A, los 12 jobs pasaron a la B; y una instancia `worker` no abrió el puerto web pero sí respondió en `/health`.
+
+## Fase 4: funcionalidad
+
+### Telegram
+
+- **Respuestas con formato:** negrita, cursiva, subrayado, tachado, enlaces, código, citas y listas se envían con el formato HTML de Telegram. Si la respuesta no cabe en un solo mensaje (4096 caracteres) o Telegram rechaza el formato, se envía como texto plano, troceada como antes.
+- **Mensajes editados:** cuando el cliente edita un mensaje en Telegram, el mensaje se actualiza en la conversación, se marca como "editado" y el texto original queda visible al pasar el ratón.
+
+### Verificación en dos pasos (2FA)
+
+Cada agente puede activarla en **Cuenta > Perfil**: escanea un QR con una app de autenticación (Google Authenticator, 1Password, Authy...) y confirma un código. Recibe **10 códigos de recuperación** de un solo uso, que solo se muestran una vez (se pueden copiar o descargar y regenerar más tarde).
+
+- Al entrar con contraseña, se pide el código de la app o un código de recuperación. El paso intermedio caduca a los 5 minutos o tras 5 códigos erróneos.
+- Cada código de la app solo vale una vez, aunque lleguen varias peticiones a la vez.
+- El secreto se guarda cifrado con `app.encryption_key`; los códigos de recuperación, como hash SHA-256.
+- Desactivarla pide contraseña y código. Un administrador (permiso `users:manage`) puede restablecerla desde la ficha del agente si este pierde el móvil y los códigos.
+- El inicio de sesión con OIDC no pide 2FA: eso lo gestiona el proveedor de identidad. Las API keys tampoco, porque son una credencial aparte.
+- Migración `v2.10.0-rc.3.4` (tablas `user_two_factor` y `user_recovery_codes`).
+
+### Fusión de contactos
+
+En la ficha de un contacto, **menú (⋮) > Fusionar con otro contacto** (o desde la paleta de comandos): se busca el duplicado por nombre, correo o teléfono y se fusiona en el contacto abierto, que es el que se conserva.
+
+- Pasan al contacto conservado las conversaciones, los mensajes que envió, sus notas, sus identidades de canal (Telegram, WhatsApp...) y los envíos de campañas del widget.
+- Los datos que falten en el conservado (apellido, teléfono, país, avatar, ID externo, atributos personalizados) se copian del duplicado; si ambos tienen un valor, se queda el del conservado. El correo solo se copia si ninguno de los dos está ligado a un ID externo.
+- Todo ocurre en una transacción, con los dos contactos bloqueados, y el duplicado se elimina. Queda una nota en el contacto con el nombre y el número del duplicado.
+- Requiere los permisos `contacts:write` y `contacts:delete`. Funciona también con visitantes del chat en vivo: si uno de los dos era contacto, el resultado es contacto.
+- `POST /api/v1/contacts/{id}/merge` con `{"merge_contact_id": N}`.
+
+### Bots externos (webhook)
+
+Además de los asistentes de IA, en **Admin > IA > Asistentes** se puede crear un asistente de tipo **Bot externo (webhook)**: un servicio propio (un menú, un flujo de pedidos, otro motor de IA...) que atiende las conversaciones que se le asignan, igual que un asistente (por regla de automatización o a mano). Se muestra con su nombre y avatar, respeta el límite de turnos y el equipo de respaldo, y sus traspasos y resoluciones cuentan en las estadísticas del asistente.
+
+- **Qué recibe:** por cada mensaje nuevo del cliente, un `POST` a su URL con el evento `message.incoming`: datos de la conversación, del contacto, el mensaje (texto y adjuntos) y los últimos 20 mensajes públicos, cada uno marcado como `contact`, `participant`, `agent` o `bot`. Va firmado en `X-Libredesk-Signature` (`sha256=` + HMAC-SHA256 del cuerpo con el secreto del bot), como los webhooks.
+- **Cómo responde:** en la propia respuesta HTTP, con `{"reply": "...", "action": "handoff" | "resolve", "reason": "..."}` (todo opcional; la respuesta admite Markdown), o más tarde con su token: `POST /api/v1/bot/conversations/{uuid}/actions` y `Authorization: Bearer <token>`, con el mismo cuerpo.
+- **Si falla:** se reintenta ante errores de red, 408, 429 y 5xx (3 intentos, 15 s cada uno, configurable con `ai_agent.bot_timeout`). Si no hay forma de contactarlo, la conversación pasa a una persona con una nota que lo explica, para que el cliente nunca se quede esperando.
+- **Seguridad:** el token solo sirve en conversaciones asignadas al bot (tras un traspaso responde 409), deja de funcionar si el bot se desactiva y se puede regenerar. Secreto y token se guardan cifrados con `app.encryption_key`. Las llamadas al bot pasan por la protección SSRF y no siguen redirecciones.
+- Migración `v2.10.0-rc.3.5` (tabla `ai_assistant_webhooks`).
+
+### Canal API genérico
+
+Un buzón de tipo **API** (Admin > Canales > Buzones > Nuevo > API) conecta cualquier sistema propio (una app móvil, un portal de clientes, otra plataforma de mensajería) sin escribir un canal nuevo:
+
+- **Mensajes del cliente:** `POST /api/v1/channels/api/{uuid}/messages` con `Authorization: Bearer <token>` y `{"contact": {"identifier": "...", "first_name": "...", "email": "..."}, "message_id": "...", "content": "...", "attachments": [{"name": "...", "content_type": "...", "data": "<base64>"}]}`. El contacto se identifica por su `identifier` en ese buzón (y se enlaza por email si llega uno); el mensaje cae en su conversación abierta, o reabre la última según la ventana de reapertura. `message_id` hace la llamada idempotente: repetirla no duplica el mensaje.
+- **Respuestas de los agentes:** si se indica una URL de webhook, cada respuesta pública se envía allí como `message.created` (conversación, identificador del contacto, contenido HTML y texto, adjuntos en base64), firmada en `X-Libredesk-Signature` con el secreto del buzón y con `X-Libredesk-Delivery-Id` para descartar duplicados. Los errores de red, 408, 429 y 5xx se reintentan como en el resto de canales (respetando `Retry-After`); el resto de 4xx marca la respuesta como fallida. Sin URL, las respuestas solo se guardan en Libredesk.
+- **Seguridad:** token y secreto se generan al crear el buzón, se guardan cifrados y no aparecen en el listado; solo `inboxes:manage` puede verlos. Un buzón desactivado rechaza mensajes (409). Las entregas pasan por la protección SSRF y no siguen redirecciones.
+- Migración `v2.10.0-rc.3.6` (valor `api` en el tipo `channels`).
+
+### Facebook Messenger e Instagram
+
+Dos canales nuevos (Admin > Canales > Buzones > Nuevo > Messenger / Instagram) sobre la plataforma de mensajería de Meta, con el mismo código para ambos:
+
+- **Alta:** se indica el ID de la página, un token de página de larga duración (`pages_messaging`, y `instagram_manage_messages` para Instagram) y la clave secreta de la app. Al guardar se comprueba el token con Meta, se rellena el nombre de la página (o la cuenta de Instagram vinculada, que se detecta sola) y se suscribe la app a los mensajes de la página. La página de edición muestra la URL de devolución de llamada y el token de verificación que hay que pegar en la configuración de Webhooks de la app de Meta.
+- **Mensajes del cliente:** llegan al webhook firmado (`X-Hub-Signature-256` con la clave de la app); una firma incorrecta se rechaza con 403. Se guardan textos, imágenes, vídeos, audios y archivos (descargados del CDN de Meta), ubicaciones como enlace a mapas, botones pulsados (postbacks) y, para lo que no se puede descargar, el enlace. Cada mensaje se guarda una sola vez aunque Meta lo reenvíe, se ignoran los ecos de la propia página y el nombre del contacto se pide a Meta la primera vez. Si algo falla se responde 503 para que Meta lo reintente. Una misma app de Meta envía los eventos de todas sus páginas a la misma URL: cada evento se dirige al buzón de su página, solo entre buzones de la misma app.
+- **Respuestas:** texto (troceado a 2000 caracteres en Messenger y 1000 bytes en Instagram) y adjuntos (subidos en Messenger; en Instagram, por URL firmada temporal, porque Meta solo los acepta así). Los límites de uso y errores temporales de Meta se reintentan como en el resto de canales; un token caducado marca el buzón con error de credenciales. Por defecto solo se puede responder en las 24 horas siguientes al último mensaje del cliente; con la opción **Responder hasta 7 días después** se usa la etiqueta `HUMAN_AGENT` (requiere que Meta apruebe el permiso).
+- Los adjuntos solo se descargan de los CDN de Meta (`fbsbx.com`, `fbcdn.net`, `cdninstagram.com`...) y nunca de direcciones privadas, aunque alguien consiguiera firmar un webhook falso; si la URL no es de Meta se guarda solo el enlace.
+- Token y clave secreta se guardan cifrados y no se devuelven en la API. `meta.api_url` en la configuración permite apuntar a otro servidor (solo para pruebas).
+- Migración `v2.10.0-rc.3.7` (valores `messenger` e `instagram` en el tipo `channels`).
+
+### Proveedor de IA DeepSeek
+
+- En **Administración > IA**, el preset **DeepSeek** rellena `https://api.deepseek.com` y el modelo `deepseek-flash` (los nombres antiguos `deepseek-chat` y `deepseek-reasoner` se retiraron en julio de 2026). Usa el mismo cliente compatible con OpenAI que el resto de proveedores, con reintentos y límites de uso incluidos.
+- `deepseek-flash` lee imágenes con el mismo formato que OpenAI, así que el preset deja activada la opción **El modelo soporta entrada de imagen**; `deepseek-v4-pro` no lee imágenes y hay que desactivarla.
+- El **esfuerzo de razonamiento** se envía como `reasoning_effort`: `none` desactiva el modo de razonamiento (el preset lo deja así por rapidez) y `low`, `high` o `max` lo activan.
+- Con herramientas, DeepSeek exige que se le reenvíe el razonamiento de todos los turnos anteriores. Dentro de una misma ejecución del asistente se reenvía. Si en el historial hay respuestas sin razonamiento guardado (por ejemplo, conversaciones anteriores del copiloto), esa petición se hace sin modo de razonamiento para que DeepSeek no la rechace. Con otros proveedores el razonamiento no se guarda ni se envía.
+- DeepSeek no tiene modelo de embeddings: se rechaza para ese tipo, y la base de conocimiento necesita otro proveedor (OpenAI, Ollama...).
+
+### Mapas de calor en Informes
+
+- **Informes > Resumen** muestra dos mapas de calor (día × hora): **Tráfico de conversaciones** (conversaciones creadas) y **Resoluciones** (conversaciones resueltas). Cada uno tiene su propio periodo (7, 14 o 30 días), filtro por buzón y descarga en CSV con todas las horas, incluidas las vacías.
+- Los días y las horas se calculan en la zona horaria del espacio de trabajo, no en la del navegador. La intensidad de cada casilla es relativa a la hora con más actividad del periodo mostrado; al pasar el ratón se ve el número exacto.
+- Las tarjetas de conversaciones abiertas y estado de los agentes, y los mapas de calor, llevan la etiqueta **En vivo**: reflejan el estado actual y se actualizan solas cada 5 minutos, sin depender del rango de fechas de arriba.
+- Endpoint `GET /api/v1/reports/overview/heatmap?metric=conversations|resolutions&days=7&inbox_id=0` (permiso `reports:manage`).
+
+## Fase 5: riesgos de producción
+
+### Migraciones seguras con varias instancias
+
+- `--install` y `--upgrade` toman un *advisory lock* de Postgres (`pg_advisory_lock`) antes de tocar el esquema. Si arrancan varias instancias a la vez (el `docker-compose` ejecuta `--install --idempotent-install` y `--upgrade` en cada arranque), una migra y las demás esperan; al obtener el bloqueo vuelven a mirar qué falta y encuentran la base de datos al día. El bloqueo vive en una conexión dedicada: si el proceso muere, Postgres lo libera solo.
+- Las migraciones nuevas pueden declararse con `txFn`: se ejecutan en una transacción junto con el registro de la versión, así que un fallo no deja la migración a medias ni la marca como aplicada. Las antiguas siguen con `fn` (son idempotentes, y alguna usa `CREATE INDEX CONCURRENTLY`, que no admite transacción).
+
+### Cola duradera para Messenger, Instagram y Telegram
+
+- Los webhooks de Messenger, Instagram y Telegram (modo webhook) ya no procesan el mensaje mientras el proveedor espera. Se comprueba la firma o el token secreto, se guarda la entrega en un stream de Redis (`libredesk:inbound`) y se responde 200; unos workers en segundo plano la procesan. Es el mismo mecanismo que ya usaba WhatsApp: entrega al menos una vez, reintento de lo que falla, reparto entre instancias por grupo de consumidores y `libredesk:inbound:dead` para las entregas que fallan 50 veces.
+- Una base de datos lenta o una descarga de adjuntos larga ya no provoca que Meta o Telegram den el webhook por fallido, y un reinicio no pierde entregas aceptadas pero aún no procesadas. Los mensajes siguen guardándose una sola vez por su id.
+- Si Redis no está disponible al guardar la entrega, se procesa en el momento, como antes; si eso también falla se responde 503 para que el proveedor reintente.
+- El canal API sigue siendo síncrono: es el cliente quien llama, necesita el `conversation_uuid` en la respuesta y ya reintenta con `message_id` idempotente.
+- Los `docker-compose*.yml` arrancan Redis con `appendonly yes` para que las colas sobrevivan a un reinicio de Redis.
+
+### Bloqueo de cuenta y límite por API key
+
+- **Bloqueo de cuenta:** 10 intentos fallidos en 15 minutos (contraseña o código de verificación en dos pasos) bloquean la cuenta hasta que pasan esos 15 minutos, vengan de la IP que vengan. Mientras dura, el login responde 429 con los minutos que faltan, aunque la contraseña sea correcta. Los códigos 2FA erróneos cuentan por usuario aunque se pidan desafíos nuevos. Un inicio de sesión correcto o un restablecimiento de contraseña borran el contador. Los contadores están en Redis, compartidos por todas las instancias; si Redis no responde, no se bloquea a nadie. Se configura en `[rate_limit.login_lockout]` (`max_attempts = 0` lo desactiva).
+- **Límite por API key:** las peticiones autenticadas con API key tienen un límite propio de 600 por minuto por clave (`[rate_limit.api]`), independiente de la IP. Al superarlo se responde 429 con `Retry-After`. En Redis se guarda un hash de la clave, no la clave.
+
+### Copias de seguridad
+
+- Guía en [BACKUPS.md](BACKUPS.md): qué guardar (incluida la clave de cifrado de `config.toml`), copia diaria con `scripts/backup.sh`, copia fuera del servidor, versionado en S3, restauración con `scripts/restore.sh`, prueba mensual de restauración y recuperación a un momento concreto con pgBackRest o WAL-G.
+- `scripts/backup.sh` vuelca la base de datos (`pg_dump -Fc`, dentro del contenedor si existe), archiva los adjuntos, copia `config.toml`, comprueba que el volcado se puede leer, genera sumas SHA-256 y rota las copias antiguas. `scripts/restore.sh` verifica las sumas, recrea la base de datos y restaura volcado y adjuntos.
+
+## Fase 6: operación
+
+### Alertas y panel de Grafana
+
+- `deploy/monitoring/alerts.yml`: 15 reglas de alerta de Prometheus, con descripciones en español. Cubren instancia caída o reiniciándose en bucle, más del 5% de respuestas 5xx, latencia p95 por encima de 2 s, pánicos, picos de errores en el log, envíos salientes fallidos por canal, colas atascadas (en memoria, webhooks en Redis, webhooks salientes), webhooks descartados tras 50 intentos, pool de conexiones agotado, ataques de fuerza bruta al login y memoria alta.
+- `deploy/monitoring/alerts_test.yml` comprueba con `promtool test rules` que las alertas principales saltan con series de ejemplo; el CI lo ejecuta en el job `monitoring` del flujo Go.
+- `deploy/monitoring/grafana-dashboard.json`: panel importable con estado, HTTP (peticiones y latencias p50/p95/p99), mensajes por canal, tiempos de envío, colas, webhooks, base de datos, memoria, websockets, inicios de sesión fallidos, errores por componente y tareas periódicas. Tiene un selector de instancia.
+- `deploy/monitoring/prometheus.yml`: ejemplo de scrape con el token de `[app.metrics]`.
+- Métricas nuevas: `libredesk_stream_entries` (webhooks pendientes y descartados en Redis), `libredesk_login_failures_total`, `libredesk_error_logs_total`, `libredesk_panics_total` y `libredesk_retention_deleted_total`.
+
+### Seguimiento de errores y pánicos
+
+- **Pánicos:** un pánico en un manejador HTTP ya no tumba el proceso. La petición recibe un 500, el pánico se registra en el log con su traza y se cuenta en `libredesk_panics_total`.
+- **Errores:** cada línea de log de nivel error se cuenta por componente (`libredesk_error_logs_total`), sin configurar nada.
+- **Sentry:** con `[app.error_tracking] dsn` (Sentry o un servicio compatible como GlitchTip), los errores del log y los pánicos se envían agrupados por componente, origen y mensaje, con los campos del log como contexto. No se envían cuerpos de petición, cookies ni cabeceras.
+- **Trazas:** `traces_sample_rate` registra esa fracción de las peticiones HTTP como transacciones de rendimiento. Las rutas se agrupan sustituyendo ids y uuids, y se continúan las trazas que llegan con la cabecera `sentry-trace`.
+
+### Rotación de la clave de cifrado
+
+1. Pon la clave nueva en `app.encryption_key`.
+2. Para las instancias.
+3. Ejecuta `LIBREDESK_OLD_ENCRYPTION_KEY=<clave anterior> libredesk --rotate-encryption-key`.
+4. Arranca las instancias con la clave nueva.
+
+- El comando recorre las tablas que guardan secretos (buzones, OIDC, ajustes, proveedores y herramientas de IA, bots, webhooks, enlaces de contexto y 2FA), incluidos los secretos anidados en documentos JSON, y vuelve a cifrar cada valor `enc:`.
+- Todo ocurre en una sola transacción y con el bloqueo de esquema: si un valor no se descifra con ninguna de las dos claves, no se cambia nada y se indica la tabla, la columna y la fila.
+- Repetirlo es seguro: los valores que ya están con la clave nueva se dejan como están.
+
+### Retención de datos
+
+- `[retention]` en `config.toml` activa un trabajo diario, que en un clúster corre en una sola instancia. Borra:
+  - conversaciones resueltas o cerradas cuyo último mensaje tenga más de `conversation_days` días, con sus mensajes;
+  - contactos y visitantes que se hayan quedado sin conversaciones y no se hayan actualizado en `contact_days` días;
+  - entradas del registro de actividad de agentes de más de `activity_log_days` días.
+- Por defecto todo está a 0, es decir, no se borra nada.
+- Las conversaciones abiertas, pospuestas o en espera nunca se borran.
+- Los ficheros adjuntos los elimina después la limpieza de adjuntos huérfanos, que ya existía.
+- Se borra por lotes de 500 para no bloquear el resto de la aplicación. Cada ejecución queda en el log y en las métricas `libredesk_retention_deleted_total` y `libredesk_scheduled_job_runs_total{job="retention"}`.
+
+## Fase 7: dependencias y tests E2E
+
+### vue-i18n 11 y zod 4
+
+- **vue-i18n 11:** la aplicación ya usaba el modo de composición (`legacy: false`), así que no ha hecho falta cambiar código. vue-i18n 9 y 10 ya no reciben parches de seguridad.
+- **zod 4:** se cambiaron los 24 esquemas de formularios a la sintaxis nueva (`{ error: ... }` en vez de `required_error` e `invalid_type_error`; `z.record` lleva el tipo de la clave).
+- **Adaptador:** `@vee-validate/zod` solo funciona con zod 3, así que se ha sustituido por `shared-ui/lib/zodSchema.js`. Se comporta igual:
+  - agrupa los errores por campo, también dentro de uniones y listas;
+  - rellena los valores por defecto;
+  - indica qué campos son obligatorios.
+- **Mensaje de campo obligatorio:** zod 4 dice "Invalid input: expected string, received undefined" cuando falta un campo. Ahora se muestra "Requerido" (traducido a cada idioma) en la aplicación y en el widget, salvo que el esquema traiga su propio mensaje.
+- **Auditoría de dependencias:** se añadieron overrides en `pnpm-workspace.yaml` para versiones parcheadas dentro de la misma versión mayor (postcss-selector-parser, cross-spawn, ws y joi). `pnpm audit --prod` no muestra vulnerabilidades.
+
+### Tests E2E de las funciones nuevas
+
+- **Messenger** (`integration/meta/messenger.cy.js`), contra el sustituto de la Graph API:
+  - comprobación de la página y suscripción;
+  - verificación del webhook;
+  - rechazo de firmas falsas;
+  - entregas duplicadas;
+  - nombre del contacto;
+  - respuesta del agente.
+- **Canal API** (`integration/api/channel.cy.js`):
+  - credenciales que no aparecen en el buzón;
+  - token incorrecto;
+  - mensajes idempotentes con adjunto;
+  - respuesta del agente entregada al webhook con firma válida, también cuando la primera entrega falla.
+- **Seguridad de la cuenta** (`api/accountSecurity.cy.js`):
+  - bloqueo tras contraseñas erróneas, también para la contraseña correcta;
+  - el bloqueo es por cuenta;
+  - activar 2FA;
+  - inicio de sesión en dos pasos;
+  - bloqueo tras códigos erróneos;
+  - el administrador puede desactivar el 2FA de un agente.
+
+  Los códigos TOTP los genera la tarea `totp` de `cypress.config.js`.
+- **Mapa de calor** (`api/reportsHeatmap.cy.js`):
+  - rango de días;
+  - conversaciones y resoluciones de un buzón;
+  - tope de 31 días;
+  - métrica desconocida.
+- **DeepSeek** (`api/aiProviders.cy.js`):
+  - se guarda para completado sin devolver la clave;
+  - se rechaza para embeddings.
+- **CI:** la CI usa un umbral de bloqueo de 3 intentos (`LIBREDESK_RATE_LIMIT__LOGIN_LOCKOUT__MAX_ATTEMPTS`), para que el test no choque con el límite de peticiones de inicio de sesión por dirección.
+
+## Fase 8: funcionalidad
+
+### Informes por agente, equipo, buzón y etiqueta
+
+- **Página nueva** en Informes → Desglose (`/reports/breakdown`). Para cada agente, equipo, buzón o etiqueta muestra, en hoy, 7, 30 o 90 días:
+  - conversaciones nuevas, resueltas y abiertas ahora;
+  - respuestas enviadas por agentes;
+  - tiempo medio hasta la primera respuesta y hasta la resolución;
+  - valoración media de CSAT y número de valoraciones.
+- **Tabla:** se puede ordenar por cualquier columna, buscar por nombre y ocultar las filas sin actividad.
+- **Agentes y equipos** tienen además una fila "Sin asignar". Una conversación con varias etiquetas cuenta en cada una.
+- **CSV:** el botón "Descargar CSV" (o `GET /api/v1/reports/breakdown?group_by=agent|team|inbox|tag&days=N&format=csv`) exporta las mismas filas.
+  - Lleva BOM para que Excel lo abra como UTF-8.
+  - Los nombres que empiezan por `=`, `+`, `-` o `@` se escapan para que una hoja de cálculo no los ejecute como fórmula.
+- **Consulta:** es una sola consulta SQL, que solo recorre las conversaciones creadas o resueltas en el periodo y las abiertas.
+
+### Antivirus para adjuntos (ClamAV)
+
+- **Activación:** con `[upload.antivirus] enabled = true`, cada archivo se analiza con ClamAV antes de guardarse.
+  - Cubre todo lo que se guarda: lo que suben los agentes, los avatares y los adjuntos que llegan por email, chat web, WhatsApp, Messenger, Instagram, Telegram o el canal API.
+  - Se usa el protocolo de clamd (INSTREAM), así que no hace falta ninguna librería ni binario de ClamAV en la aplicación.
+  - Las miniaturas no se vuelven a analizar, porque salen de imágenes ya analizadas.
+- **Archivo con virus:**
+  - si lo sube un agente, se rechaza con un 400 que nombra la firma encontrada;
+  - si llega en un mensaje entrante, se descarta solo ese adjunto: el mensaje y los demás adjuntos se guardan, y queda un aviso en el log.
+- **Si ClamAV no responde:** por defecto el archivo se guarda sin analizar y se registra un error. Con `fail_closed = true` se rechaza.
+- **Contenedor:** los `docker-compose*.yml` traen el servicio `clamav` en el perfil `antivirus`. Se arranca con `docker compose --profile antivirus up -d` y se configura `address = "clamav:3310"`.
+- **Métrica y alertas:**
+  - la métrica es `libredesk_antivirus_scans_total{result="clean|infected|error"}`;
+  - `LibredeskAntivirusUnavailable` avisa si fallan los análisis durante 10 minutos;
+  - `LibredeskVirusFound` avisa si se ha bloqueado algún archivo.
+
+### Traducciones
+
+- **Francés, portugués de Brasil y sueco**, que estaban en torno al 90%, quedan completos, igual que inglés y español.
+- **Errores corregidos** que se veían en pantalla:
+  - en 8 idiomas, incluido el español, botones y mensajes como "Nuevo", "Eliminar" o "No encontrado" llevaban un `{name}` que nadie rellena, y salía "Nuevo {name}" o un hueco;
+  - en portugués se habían traducido los nombres de los marcadores (`{retornados}` en vez de `{returned}`);
+  - una barra `|` partía un texto en formas de plural.
+- **Test:** `TestLanguageFiles` comprueba en cada idioma que:
+  - no hay claves que el inglés no tenga;
+  - no hay marcadores que el código no pase;
+  - no hay `|` donde el inglés no los tiene.
+- **Idiomas incompletos:** el resto está en torno al 50%. Lo que falta se muestra en inglés, porque el servidor combina cada idioma con en-US. `scripts/i18n_coverage.py` muestra el porcentaje de cada idioma, y `scripts/i18n_coverage.py de-DE` saca las claves pendientes con su texto en inglés, listas para traducir.
+
+### Embeddings con DeepSeek
+
+- La API de DeepSeek no tiene endpoint de embeddings, solo de chat. Por eso:
+  - el servidor rechaza DeepSeek como proveedor de embeddings con un mensaje que propone OpenAI u Ollama;
+  - el formulario lo explica.
+- Para la base de conocimiento con DeepSeek en el chat se puede usar Ollama en local (por ejemplo `nomic-embed-text` o `bge-m3`) como proveedor de embeddings. Así ningún texto sale del servidor para indexarse.

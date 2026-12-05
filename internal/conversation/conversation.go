@@ -128,6 +128,8 @@ type Manager struct {
 	continuityConfig           ContinuityConfig
 	subjectRefFormat           string
 	aiAgent                    AIAgentEngine
+	sendMaxRetries             int
+	sendRetryBackoff           time.Duration
 }
 
 type replyNotificationGroup struct {
@@ -194,6 +196,7 @@ type userStore interface {
 	ResolveContact(user *umodels.User, policy umodels.ContactPolicy) error
 	UpgradeVisitorToContact(visitorID int) error
 	GetChannelIdentity(contactID int, channel string) (string, error)
+	GetChannelIdentityWithPrefix(contactID int, channel, prefix string) (string, error)
 	LinkChannelIdentity(contactID int, channel, identifier string) (int, error)
 }
 
@@ -256,7 +259,17 @@ type Opts struct {
 	IncomingMessageQueueSize int
 	ContinuityConfig         *ContinuityConfig
 	SubjectRefFormat         string
+	// SendMaxRetries is how many times an outgoing message is retried after a transient channel error
+	// before it is marked failed. Zero disables automatic retries.
+	SendMaxRetries int
+	// SendRetryBackoff is the first retry delay; it doubles on each retry, up to maxSendRetryBackoff.
+	SendRetryBackoff time.Duration
 }
+
+const (
+	defaultSendRetryBackoff = 30 * time.Second
+	maxSendRetryBackoff     = 30 * time.Minute
+)
 
 // New initializes a new conversation Manager.
 func New(
@@ -325,6 +338,12 @@ func New(
 		outgoingProcessingMessages: sync.Map{},
 		continuityConfig:           continuityConfig,
 		subjectRefFormat:           subjectRefFormat,
+		sendMaxRetries:             max(opts.SendMaxRetries, 0),
+		sendRetryBackoff:           cmp.Or(opts.SendRetryBackoff, defaultSendRetryBackoff),
+	}
+	// Each instance's hub resolves which of its own agents may read a conversation.
+	if wsHub != nil {
+		wsHub.SetAuthorizedResolver(c.AuthorizedConnectedAgentIDs)
 	}
 
 	return c, nil
@@ -400,10 +419,13 @@ type queries struct {
 	GetEmailSenderMessage              *sqlx.Stmt `query:"get-email-sender-message"`
 	GetConversationUUIDFromMessageUUID *sqlx.Stmt `query:"get-conversation-uuid-from-message-uuid"`
 	MessageExistsBySourceID            *sqlx.Stmt `query:"message-exists-by-source-id"`
+	GetMessageRefBySourceID            *sqlx.Stmt `query:"get-message-ref-by-source-id"`
 	GetConversationByMessageID         *sqlx.Stmt `query:"get-conversation-by-message-id"`
 	InsertMessage                      *sqlx.Stmt `query:"insert-message"`
 	UpdateMessageStatus                *sqlx.Stmt `query:"update-message-status"`
 	MarkMessagePendingForRetry         *sqlx.Stmt `query:"mark-message-pending-for-retry"`
+	ScheduleMessageSendRetry           *sqlx.Stmt `query:"schedule-message-send-retry"`
+	EditIncomingMessage                *sqlx.Stmt `query:"edit-incoming-message"`
 	ClearMessageHandoffFormPending     *sqlx.Stmt `query:"clear-message-handoff-form-pending"`
 	UpdateMessageSourceID              *sqlx.Stmt `query:"update-message-source-id"`
 	UpdateMessageSourceIDByUUID        *sqlx.Stmt `query:"update-message-source-id-by-uuid"`
@@ -2257,7 +2279,7 @@ func (m *Manager) BuildWidgetConversationResponse(conversation models.Conversati
 		messages, _, err := m.GetConversationMessages(conversation.UUID, 1, 400, &private, []string{models.MessageIncoming, models.MessageOutgoing})
 		if err != nil {
 			m.lo.Error("error fetching conversation messages", "conversation_uuid", conversation.UUID, "error", err)
-			return resp, envelope.NewError(envelope.GeneralError, "Error fetching messages", nil)
+			return resp, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 		}
 
 		m.ProcessCSATStatus(messages)

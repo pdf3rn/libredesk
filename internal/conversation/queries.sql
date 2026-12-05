@@ -942,18 +942,42 @@ ORDER BY (m.type = 'outgoing') DESC, m.id DESC
 LIMIT 1;
 
 -- name: get-outgoing-pending-messages
+-- Claims, for this instance, the oldest pending message of each conversation once its retry
+-- time (if any) has come, at most $2 of them, for $3 seconds. Later messages wait behind it
+-- so a conversation's replies go out in order, and a message claimed by another instance is
+-- skipped until it is sent, rescheduled or its claim lapses. The status and claim are checked
+-- again on the locked row, so two instances scanning at once never claim the same message.
 WITH pending AS MATERIALIZED (
     SELECT DISTINCT ON (conversation_id) id
     FROM conversation_messages
     WHERE status = 'pending' AND type = 'outgoing' AND private = false
       AND NOT (conversation_id = ANY($1::INT[]))
     ORDER BY conversation_id, id
+),
+due AS (
+    SELECT m.id
+    FROM pending
+    JOIN conversation_messages m ON m.id = pending.id
+    WHERE m.status = 'pending'
+      AND (m.next_send_at IS NULL OR m.next_send_at <= NOW())
+      AND (m.send_locked_until IS NULL OR m.send_locked_until <= NOW())
+    ORDER BY m.id
+    LIMIT $2
+    FOR UPDATE OF m SKIP LOCKED
+),
+claimed AS (
+    UPDATE conversation_messages m
+    SET send_locked_until = NOW() + make_interval(secs => $3)
+    FROM due
+    WHERE m.id = due.id
+    RETURNING m.*
 )
 SELECT
     m.id,
     m.created_at,
     m.updated_at,
     m.status,
+    m.send_attempts,
     m.type,
     m.content,
     m.text_content,
@@ -978,8 +1002,7 @@ SELECT
     c.contact_id as message_receiver_id,
     c.subject,
     c.reference_number
-FROM pending
-JOIN conversation_messages m ON m.id = pending.id
+FROM claimed m
 INNER JOIN conversations c ON c.id = m.conversation_id
 ORDER BY m.id
 
@@ -1111,6 +1134,13 @@ inserted_msg AS (
 )
 SELECT * FROM inserted_msg;
 
+-- name: get-message-ref-by-source-id
+SELECT m.uuid, c.uuid AS conversation_uuid
+FROM conversation_messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.source_id = $1
+LIMIT 1;
+
 -- name: message-exists-by-source-id
 SELECT conversation_id
 FROM conversation_messages
@@ -1124,6 +1154,9 @@ WHERE uuid = $2 AND NOT ($1 = 'sent' AND status = 'failed');
 -- Keeping the old wamid or provider_status would let a late webhook re-fail the retried row.
 UPDATE conversation_messages m
 SET status = 'pending',
+    send_attempts = 0,
+    next_send_at = NULL,
+    send_locked_until = NULL,
     source_id = CASE WHEN inb.channel = 'whatsapp' THEN NULL ELSE m.source_id END,
     meta = COALESCE(m.meta, '{}'::jsonb)
              - 'provider_status' - 'provider_status_updated_at' - 'provider_sent_at'
@@ -1418,3 +1451,26 @@ WHERE id = $1;
 
 -- name: assign-proactive-team
 UPDATE conversations SET assigned_team_id = NULLIF($2, 0) WHERE id = $1;
+
+-- name: schedule-message-send-retry
+-- Keeps a pending outgoing message pending and tries it again after $2 seconds.
+UPDATE conversation_messages
+SET send_attempts = send_attempts + 1,
+    next_send_at = NOW() + make_interval(secs => $2),
+    send_locked_until = NULL,
+    updated_at = NOW()
+WHERE uuid = $1 AND status = 'pending';
+
+-- name: edit-incoming-message
+-- Replaces the text of a customer message the customer edited in their app, keeping the first
+-- version in meta.original_content. Returns nothing when the message is unknown.
+UPDATE conversation_messages m
+SET content = $2,
+    text_content = $2,
+    meta = COALESCE(m.meta, '{}'::jsonb)
+        || jsonb_build_object('edited_at', NOW(),
+                              'original_content', COALESCE(m.meta->'original_content', to_jsonb(m.content))),
+    updated_at = NOW()
+FROM conversations c
+WHERE m.source_id = $1 AND m.type = 'incoming' AND c.id = m.conversation_id
+RETURNING m.uuid, c.uuid AS conversation_uuid, m.meta;

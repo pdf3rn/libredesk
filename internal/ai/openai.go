@@ -20,6 +20,8 @@ import (
 
 const (
 	defaultOpenAIBaseURL   = "https://api.openai.com/v1"
+	defaultDeepSeekBaseURL = "https://api.deepseek.com"
+	defaultDeepSeekModel   = "deepseek-flash"
 	defaultCompletionModel = "gpt-5.4-mini"
 	defaultEmbeddingModel  = "text-embedding-3-small"
 
@@ -70,8 +72,9 @@ type embeddingBatch struct{ start, end int }
 type chatCompletionResponse struct {
 	Choices []struct {
 		Message struct {
-			Content   string            `json:"content"`
-			ToolCalls []models.ToolCall `json:"tool_calls"`
+			Content          string            `json:"content"`
+			ToolCalls        []models.ToolCall `json:"tool_calls"`
+			ReasoningContent string            `json:"reasoning_content"`
 		} `json:"message"`
 	} `json:"choices"`
 	Usage json.RawMessage `json:"usage"`
@@ -94,6 +97,12 @@ type apiErrorResponse struct {
 func NewOpenAIClient(cfg models.ProviderConfig, lo *logf.Logger, client *http.Client, loc *time.Location) *OpenAIClient {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultOpenAIBaseURL
+		if cfg.Provider == models.ProviderDeepSeek {
+			cfg.BaseURL = defaultDeepSeekBaseURL
+		}
+	}
+	if cfg.Provider == models.ProviderDeepSeek && cfg.Model == "" {
+		cfg.Model = defaultDeepSeekModel
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	return &OpenAIClient{cfg: cfg, lo: lo, client: client, loc: loc}
@@ -153,6 +162,12 @@ func (o *OpenAIClient) SendChatCompletion(ctx context.Context, payload models.Ch
 	if o.cfg.ReasoningEffort != "" {
 		body["reasoning_effort"] = o.cfg.ReasoningEffort
 	}
+	if o.cfg.Provider == models.ProviderDeepSeek && len(payload.Tools) > 0 && deepSeekMissingReasoning(o.cfg.ReasoningEffort, messages) {
+		// With tools, DeepSeek's thinking mode needs the reasoning of every earlier assistant turn
+		// sent back and rejects the request otherwise. Stored chat history keeps only the answers.
+		o.lo.Debug("disabling deepseek thinking for a request whose history has no reasoning", "model", model)
+		body["reasoning_effort"] = deepSeekThinkingOff
+	}
 	if len(payload.Tools) > 0 {
 		body["tools"] = payload.Tools
 		body["tool_choice"] = "auto"
@@ -178,11 +193,16 @@ func (o *OpenAIClient) SendChatCompletion(ctx context.Context, payload models.Ch
 		}
 	}
 	o.lo.Debug("chat completion response", "model", model, "prompt_tokens", usage.PromptTokens, "completion_tokens", usage.CompletionTokens, "total_tokens", usage.TotalTokens)
-	return models.ChatCompletionResult{
+	result := models.ChatCompletionResult{
 		Content:   parsed.Choices[0].Message.Content,
 		ToolCalls: parsed.Choices[0].Message.ToolCalls,
 		Usage:     usage,
-	}, nil
+	}
+	// Other OpenAI-compatible servers may also return reasoning_content but reject it when sent back.
+	if o.cfg.Provider == models.ProviderDeepSeek {
+		result.ReasoningContent = parsed.Choices[0].Message.ReasoningContent
+	}
+	return result, nil
 }
 
 // GetEmbeddings returns the embedding vector for the given text.
@@ -381,6 +401,23 @@ func (o *OpenAIClient) doRequest(ctx context.Context, path string, bodyBytes []b
 	default:
 		return respBytes, 0, false, fmt.Errorf("provider API error: status %d: %s", resp.StatusCode, string(respBytes))
 	}
+}
+
+// deepSeekThinkingOff is the reasoning_effort value that turns DeepSeek's thinking mode off.
+const deepSeekThinkingOff = "none"
+
+// deepSeekMissingReasoning reports whether thinking would be on (it is DeepSeek's default)
+// while some earlier assistant turn has no reasoning to send back.
+func deepSeekMissingReasoning(effort string, msgs []models.ChatMessage) bool {
+	if effort == deepSeekThinkingOff {
+		return false
+	}
+	for _, msg := range msgs {
+		if msg.Role == models.RoleAssistant && msg.ReasoningContent == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func backoffDelay(attempt int) time.Duration {

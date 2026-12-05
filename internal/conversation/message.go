@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -25,7 +26,9 @@ import (
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat"
 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+	medialib "github.com/abhinavxd/libredesk/internal/media"
 	mmodels "github.com/abhinavxd/libredesk/internal/media/models"
+	"github.com/abhinavxd/libredesk/internal/metrics"
 	"github.com/abhinavxd/libredesk/internal/sla"
 	"github.com/abhinavxd/libredesk/internal/stringutil"
 	tmpl "github.com/abhinavxd/libredesk/internal/template"
@@ -76,6 +79,10 @@ type previousMessageRow struct {
 	Email       string    `db:"email"`
 }
 
+// outgoingClaimTTL is how long an instance holds a pending message it is sending. Should it
+// die mid-send, another instance picks the message up once the claim lapses.
+const outgoingClaimTTL = 5 * time.Minute
+
 // Run starts a pool of worker goroutines to handle message dispatching via inbox's channel and processes incoming messages. It scans for
 // pending outgoing messages at the specified read interval and pushes them to the outgoing queue to be sent.
 func (m *Manager) Run(ctx context.Context, incomingQWorkers, outgoingQWorkers, scanInterval time.Duration) {
@@ -97,16 +104,28 @@ func (m *Manager) Run(ctx context.Context, incomingQWorkers, outgoingQWorkers, s
 		}()
 	}
 
+	// Without senders (an instance that only serves the web), leave the outgoing queue to others.
+	if outgoingQWorkers <= 0 {
+		<-ctx.Done()
+		return
+	}
+
 	// Scan pending outgoing messages and send them.
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-dbScanner.C:
+			// Claim only what the senders can take now, so no claim lapses while a message
+			// waits in this instance's queue and another instance sends it too.
+			free := cap(m.outgoingMessageQueue) - len(m.outgoingMessageQueue)
+			if free <= 0 {
+				continue
+			}
 			pendingMessages := []models.Message{}
 			processingConversationIDs := m.getOutgoingProcessingConversationIDs()
 
-			if err := m.q.GetOutgoingPendingMessages.Select(&pendingMessages, pq.Array(processingConversationIDs)); err != nil {
+			if err := m.q.GetOutgoingPendingMessages.Select(&pendingMessages, pq.Array(processingConversationIDs), free, outgoingClaimTTL.Seconds()); err != nil {
 				m.lo.Error("error fetching pending messages from db", "error", err)
 				continue
 			}
@@ -240,15 +259,40 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 		outbound.To = []string{chatID}
 	}
 
+	// Messenger and Instagram replies go to the person's page-scoped id.
+	if inb.Channel() == inbox.ChannelMessenger || inb.Channel() == inbox.ChannelInstagram {
+		recipient, err := m.userStore.GetChannelIdentity(message.MessageReceiverID, inb.Channel())
+		if handleError(err, "error fetching "+inb.Channel()+" id for contact") {
+			return
+		}
+		outbound.To = []string{recipient}
+	}
+
+	// API inbox replies carry the contact's identifier in the external system.
+	if inb.Channel() == inbox.ChannelAPI {
+		identifier, err := m.userStore.GetChannelIdentityWithPrefix(message.MessageReceiverID, inbox.ChannelAPI, strconv.Itoa(message.InboxID)+":")
+		if handleError(err, "error fetching api identifier for contact") {
+			return
+		}
+		outbound.To = []string{identifier}
+	}
+
 	// Send message
+	sendStart := time.Now()
 	err = inb.Send(outbound)
+	metrics.OutgoingSendSeconds.Observe(time.Since(sendStart).Seconds(), inb.Channel())
 	if err != nil && err != livechat.ErrClientNotConnected {
+		if m.scheduleSendRetry(message, inb.Channel(), err) {
+			return
+		}
+		metrics.OutgoingMessages.Inc(inb.Channel(), "failed")
 		if inb.Channel() == inbox.ChannelWhatsApp {
 			m.RecordWhatsAppSendFailure(message.UUID, err.Error())
 		}
 		handleError(err, "error sending message")
 		return
 	}
+	metrics.OutgoingMessages.Inc(inb.Channel(), "sent")
 
 	if errors.Is(err, livechat.ErrClientNotConnected) {
 		m.lo.Info("outgoing message stored for offline widget", "message_uuid", message.UUID, "conversation_uuid", message.ConversationUUID, "inbox_id", message.InboxID)
@@ -302,6 +346,41 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 	}
 }
 
+// scheduleSendRetry keeps a message that failed with a transient error pending and schedules
+// another attempt with exponential backoff. It reports false when the message should be failed.
+func (m *Manager) scheduleSendRetry(message models.Message, channel string, sendErr error) bool {
+	if m.sendMaxRetries <= 0 || message.SendAttempts >= m.sendMaxRetries || !inbox.IsTransientSendError(sendErr) {
+		return false
+	}
+	delay := sendRetryDelay(m.sendRetryBackoff, message.SendAttempts+1)
+	if wait := inbox.SendRetryAfter(sendErr); wait > delay {
+		delay = min(wait, maxSendRetryBackoff)
+	}
+	res, err := m.q.ScheduleMessageSendRetry.Exec(message.UUID, delay.Seconds())
+	if err != nil {
+		m.lo.Error("error scheduling outgoing message retry", "message_uuid", message.UUID, "error", err)
+		return false
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// The message left the pending state meanwhile (deleted, or retried by hand).
+		return true
+	}
+	metrics.OutgoingMessages.Inc(channel, "retry")
+	m.lo.Warn("transient error sending message, will retry",
+		"message_uuid", message.UUID, "conversation_uuid", message.ConversationUUID, "inbox_id", message.InboxID,
+		"channel", channel, "attempt", message.SendAttempts+1, "max_retries", m.sendMaxRetries, "delay", delay, "error", sendErr)
+	return true
+}
+
+// sendRetryDelay is backoff doubled for each retry after the first, capped at maxSendRetryBackoff.
+func sendRetryDelay(backoff time.Duration, retry int) time.Duration {
+	delay := backoff
+	for i := 1; i < retry && delay < maxSendRetryBackoff; i++ {
+		delay *= 2
+	}
+	return min(delay, maxSendRetryBackoff)
+}
+
 // BuildTemplateData builds the common template data map for rendering message content variables.
 func (m *Manager) BuildTemplateData(conversationUUID string, senderID int) (map[string]any, error) {
 	conversation, err := m.GetConversation(0, conversationUUID, "")
@@ -342,7 +421,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
 			m.lo.Error("could not render email content using template", "id", message.ID, "error", err)
 			return fmt.Errorf("could not render email content using template: %w", err)
 		}
-	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelTelegram:
+	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelTelegram, inbox.ChannelAPI, inbox.ChannelMessenger, inbox.ChannelInstagram:
 		m.RenderArticleReferences(message)
 		return nil
 	default:
@@ -915,14 +994,28 @@ func (m *Manager) RecordTagRemoval(conversationUUID string, tag string, actor um
 
 // InsertConversationActivity inserts an activity message.
 func (m *Manager) InsertConversationActivity(activityType, conversationUUID, newValue string, actor umodels.User) error {
-	content, err := m.getMessageActivityContent(activityType, newValue, actor.FullName())
+	actorName := strings.TrimSpace(actor.FullName())
+	displayName := actorName
+	if actor.IsSystemUser() {
+		displayName = m.i18n.T("globals.terms.system")
+	}
+	content, err := m.getMessageActivityContent(activityType, newValue, displayName)
 	if err != nil {
 		m.lo.Error("error could not generate activity content", "error", err)
 		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
 
 	// Store the activity type structurally so callers can filter activities without parsing i18n content.
-	meta, _ := json.Marshal(map[string]string{"activity_type": activityType})
+	// The actor and value let the UI show the activity in another language.
+	metaFields := map[string]string{
+		"activity_type":  activityType,
+		"activity_actor": actorName,
+		"activity_value": newValue,
+	}
+	if actor.IsSystemUser() {
+		metaFields["activity_actor_system"] = "true"
+	}
+	meta, _ := json.Marshal(metaFields)
 
 	message := models.Message{
 		Type:             models.MessageActivity,
@@ -953,38 +1046,51 @@ func (m *Manager) getConversationUUIDFromMessageUUID(uuid string) (string, error
 	return conversationUUID, nil
 }
 
-// getMessageActivityContent generates activity content based on the activity type.
+// activityI18nKeys maps each activity type to the translation of its message.
+// The message takes {actor} and {value}.
+var activityI18nKeys = map[string]string{
+	models.ActivityAssignedUserChange:  "conversation.activity.assignedUserChange",
+	models.ActivityAssignedTeamChange:  "conversation.activity.assignedTeamChange",
+	models.ActivityAssigneeUserRemoved: "conversation.activity.assigneeUserRemoved",
+	models.ActivitySelfAssign:          "conversation.activity.selfAssign",
+	models.ActivitySelfUnassign:        "conversation.activity.selfUnassign",
+	models.ActivityPriorityChange:      "conversation.activity.priorityChange",
+	models.ActivityStatusChange:        "conversation.activity.statusChange",
+	models.ActivityTagAdded:            "conversation.activity.tagAdded",
+	models.ActivityTagRemoved:          "conversation.activity.tagRemoved",
+	models.ActivitySLASet:              "conversation.activity.slaSet",
+	models.ActivityParticipantAdded:    "conversation.activity.participantAdded",
+	models.ActivityCSATNotSent:         "conversation.whatsapp.csatNotSent",
+}
+
+// defaultNameI18nKeys translates the built-in status and priority names, which
+// stay stored in English because code matches on them.
+var defaultNameI18nKeys = map[string]map[string]string{
+	models.ActivityStatusChange: {
+		models.StatusOpen:     "conversation.statusName.open",
+		models.StatusSnoozed:  "conversation.statusName.snoozed",
+		models.StatusResolved: "conversation.statusName.resolved",
+		models.StatusClosed:   "conversation.statusName.closed",
+	},
+	models.ActivityPriorityChange: {
+		"Low":    "conversation.priorityName.low",
+		"Medium": "conversation.priorityName.medium",
+		"High":   "conversation.priorityName.high",
+		"Urgent": "conversation.priorityName.urgent",
+	},
+}
+
+// getMessageActivityContent generates activity content based on the activity type,
+// in the app's language.
 func (m *Manager) getMessageActivityContent(activityType, newValue, actorName string) (string, error) {
-	var content = ""
-	switch activityType {
-	case models.ActivityAssignedUserChange:
-		content = fmt.Sprintf("Assigned to %s by %s", newValue, actorName)
-	case models.ActivityAssignedTeamChange:
-		content = fmt.Sprintf("Assigned to %s team by %s", newValue, actorName)
-	case models.ActivityAssigneeUserRemoved:
-		content = fmt.Sprintf("%s removed %s as assignee", actorName, newValue)
-	case models.ActivitySelfAssign:
-		content = fmt.Sprintf("%s self-assigned this conversation", actorName)
-	case models.ActivitySelfUnassign:
-		content = fmt.Sprintf("%s unassigned themselves", actorName)
-	case models.ActivityPriorityChange:
-		content = fmt.Sprintf("%s set priority to %s", actorName, newValue)
-	case models.ActivityStatusChange:
-		content = fmt.Sprintf("%s marked the conversation as %s", actorName, newValue)
-	case models.ActivityTagAdded:
-		content = fmt.Sprintf("%s added tag %s", actorName, newValue)
-	case models.ActivityTagRemoved:
-		content = fmt.Sprintf("%s removed tag %s", actorName, newValue)
-	case models.ActivitySLASet:
-		content = fmt.Sprintf("%s set %s SLA policy", actorName, newValue)
-	case models.ActivityParticipantAdded:
-		content = fmt.Sprintf("%s joined the conversation", newValue)
-	case models.ActivityCSATNotSent:
-		content = m.i18n.T("conversation.whatsapp.csatNotSent")
-	default:
+	key, ok := activityI18nKeys[activityType]
+	if !ok {
 		return "", fmt.Errorf("invalid activity type %s", activityType)
 	}
-	return content, nil
+	if k, ok := defaultNameI18nKeys[activityType][newValue]; ok {
+		newValue = m.i18n.T(k)
+	}
+	return m.i18n.Ts(key, "value", newValue, "actor", actorName), nil
 }
 
 // ProcessIncomingMessage handles the insertion of an incoming message and
@@ -1229,14 +1335,33 @@ func (m *Manager) ProcessIncomingWhatsAppMessage(msg models.Message, isNewConver
 
 // ProcessIncomingTelegramMessage uploads attachments, inserts an inbound Telegram message and runs the incoming hooks.
 func (m *Manager) ProcessIncomingTelegramMessage(msg models.Message, isNewConversation bool) (models.Message, error) {
+	return m.ProcessIncomingChannelMessage(msg, isNewConversation)
+}
+
+// ProcessIncomingChannelMessage stores an incoming message of a channel whose contact and
+// conversation are already resolved, with its attachments, and runs the incoming message hooks.
+func (m *Manager) ProcessIncomingChannelMessage(msg models.Message, isNewConversation bool) (models.Message, error) {
 	if err := m.uploadMessageAttachments(&msg); err != nil {
-		return models.Message{}, fmt.Errorf("uploading telegram attachments: %w", err)
+		return models.Message{}, fmt.Errorf("uploading %s attachments: %w", msg.Channel, err)
 	}
 	if err := m.InsertMessage(&msg); err != nil {
 		return models.Message{}, err
 	}
 	if err := m.ProcessIncomingMessageHooks(msg, isNewConversation); err != nil {
 		m.lo.Error("error processing incoming message hooks", "conversation_uuid", msg.ConversationUUID, "error", err)
+	}
+	return msg, nil
+}
+
+// GetMessageRefBySourceID returns the uuids of a message and its conversation by the message's
+// id in its channel, or sql.ErrNoRows.
+func (m *Manager) GetMessageRefBySourceID(sourceID string) (models.Message, error) {
+	var msg models.Message
+	if err := m.q.GetMessageRefBySourceID.Get(&msg, sourceID); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			m.lo.Error("error fetching message by source id", "error", err)
+		}
+		return msg, err
 	}
 	return msg, nil
 }
@@ -1418,6 +1543,11 @@ func (m *Manager) uploadMessageAttachments(message *models.Message) error {
 			[]byte("{}"), /** meta **/
 			true,         /** private **/
 		)
+		if medialib.IsInfected(err) {
+			// Drop the file but keep the message: the agent still sees what the customer wrote.
+			m.lo.Warn("dropped incoming attachment with a virus", "name", attachment.Name, "conversation_uuid", message.ConversationUUID, "message_source_id", message.SourceID.String, "error", err)
+			continue
+		}
 		if err != nil {
 			m.lo.Error("failed to upload attachment", "name", attachment.Name, "content_type", attachment.ContentType, "size", attachment.Size, "content_id", contentID, "disposition", attachment.Disposition, "conversation_uuid", message.ConversationUUID, "message_source_id", message.SourceID.String, "error", err)
 			return fmt.Errorf("failed to upload media %s: %w", attachment.Name, err)
@@ -1903,4 +2033,9 @@ func (m *Manager) getConversationMessages(conversationUUID string, page, pageSiz
 	}
 
 	return messages, pageSize, nil
+}
+
+// QueueDepths returns how many messages wait in the in-memory incoming and outgoing queues.
+func (m *Manager) QueueDepths() (incoming, outgoing int) {
+	return len(m.incomingMessageQueue), len(m.outgoingMessageQueue)
 }

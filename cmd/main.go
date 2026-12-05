@@ -26,10 +26,12 @@ import (
 	"github.com/abhinavxd/libredesk/internal/colorlog"
 	"github.com/abhinavxd/libredesk/internal/csat"
 	customAttribute "github.com/abhinavxd/libredesk/internal/custom_attribute"
+	"github.com/abhinavxd/libredesk/internal/dbutil"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat/proactive"
 	"github.com/abhinavxd/libredesk/internal/macro"
 	notifier "github.com/abhinavxd/libredesk/internal/notification"
 	"github.com/abhinavxd/libredesk/internal/report"
+	"github.com/abhinavxd/libredesk/internal/retention"
 	"github.com/abhinavxd/libredesk/internal/search"
 	"github.com/abhinavxd/libredesk/internal/sla"
 	umodels "github.com/abhinavxd/libredesk/internal/user/models"
@@ -139,6 +141,7 @@ type App struct {
 	webhook            *webhook.Manager
 	contextLink        *contextlink.Manager
 	rateLimit          *ratelimit.Limiter
+	loginLockout       *ratelimit.Lockout
 	clientIPHeader     string
 	redis              *redis.Client
 	db                 *sqlx.DB
@@ -148,9 +151,12 @@ type App struct {
 	whatsappClient     *whatsappapi.Client
 	whatsappIngester   atomic.Pointer[WhatsAppIngester]
 	whatsappIngesterMu sync.Mutex
+	inboundQueue       *InboundQueue
 	// Inbox IDs whose provider credentials were recently rejected, keyed to the last error time.
 	inboxAuthErrors sync.Map
 	wsHub           *ws.Hub
+	// cluster is this instance's place among several sharing the database and Redis; nil for one.
+	cluster *clusterNode
 
 	// Global state that stores data on an available app update.
 	update *AppUpdate
@@ -177,6 +183,7 @@ func main() {
 
 	// Load the config files into Koanf.
 	initConfig(ko)
+	initErrorTracking()
 
 	// Validate custom static directory if provided.
 	if dir := getCustomStaticDir(); dir != "" {
@@ -192,7 +199,13 @@ func main() {
 	db := initDB()
 
 	if ko.Bool("install") {
-		install(ctx, db, fs, ko.Bool("idempotent-install"), !ko.Bool("yes"))
+		// The lock stops two instances started with --idempotent-install from
+		// both installing the schema.
+		if err := dbutil.WithAdvisoryLock(ctx, db, dbutil.SchemaLockKey, func() error {
+			return install(ctx, db, fs, ko.Bool("idempotent-install"), !ko.Bool("yes"))
+		}); err != nil {
+			log.Fatalf("error installing: %v", err)
+		}
 		os.Exit(0)
 	}
 
@@ -217,6 +230,11 @@ func main() {
 	}
 
 	checkPendingUpgrade(db)
+
+	if ko.Bool("rotate-encryption-key") {
+		rotateEncryptionKey(ctx, db)
+		os.Exit(0)
+	}
 
 	// Load app settings from DB into the Koanf instance.
 	settings := initSettings(db)
@@ -274,13 +292,17 @@ func main() {
 		ai                          = initAI(ctx, db, i18n, ssrfControl, settings)
 		sla                         = initSLA(db, team, settings, businessHours, template, user, i18n, notifDispatcher)
 		conversation                = initConversations(i18n, sla, status, priority, wsHub, db, inbox, user, team, media, settings, csat, automation, template, webhook, notifDispatcher)
-		aiAgent                     = initAIAgent(db, i18n, ai, conversation, inbox, media, settings, user, notifier, rdb)
+		aiAgent                     = initAIAgent(db, i18n, ssrfControl, ai, conversation, inbox, media, settings, user, notifier, rdb)
 		helpCenter                  = initHelpCenter(db, i18n, ai)
 		autoassigner                = initAutoAssigner(team, user, conversation)
 		rateLimiter                 = initRateLimit(rdb, ko.String("app.server.client_ip_header"))
 	)
 
 	wsHub.SetConversationStore(conversation)
+	node, err := initCluster(rdb, wsHub, user, automation)
+	if err != nil {
+		log.Fatalf("error initializing cluster: %v", err)
+	}
 	automation.SetConversationStore(conversation)
 	systemUser, err := user.GetSystemUser()
 	if err != nil {
@@ -290,6 +312,7 @@ func main() {
 	conversation.SetAIAgent(aiAgent)
 
 	waClient := initWhatsAppClient()
+	warnMetaAPIURL()
 	waTemplates := initWhatsAppTemplates(db, i18n, waClient, inbox)
 	conversation.SetWhatsAppTemplateStore(waTemplates)
 	conversation.SetArticleReferenceStore(helpCenter)
@@ -300,25 +323,33 @@ func main() {
 		log.Fatalf("error clearing help center cache: %v", err)
 	}
 
+	// Event-driven work runs wherever the event happens; scheduled jobs run on one instance.
 	go automation.Run(ctx, automationWorkers)
-	go autoassigner.Run(ctx, autoAssignInterval)
-	go conversation.RunUnsnoozer(ctx, unsnoozeInterval)
-	go conversation.RunContinuity(ctx)
-	go webhook.Run(ctx)
 	go notifier.Run(ctx)
-	go sla.Run(ctx, slaEvaluationInterval)
-	go sla.SendNotifications(ctx)
-	go media.DeleteUnlinkedMedia(ctx)
-	go user.MonitorUserAvailability(ctx, onUsersOffline(conversation))
-	go conversation.RunDraftCleaner(ctx, draftRetentionDuration)
-	go userNotification.RunNotificationCleaner(ctx)
-	go helpCenter.RunSearchLogCleaner(ctx)
+	go webhook.Run(ctx)
+	go pushNotification.Run(ctx)
+	go aiAgent.Run(ctx, cmp.Or(ko.Int("ai_agent.worker_count"), 10))
 	if ko.Bool("notification.email.enabled") {
 		go notificationEmailQueue.Run(ctx)
 	}
-	go pushNotification.Run(ctx)
-	go aiAgent.Run(ctx, cmp.Or(ko.Int("ai_agent.worker_count"), 10))
-	go ai.Run(ctx)
+	node.singleton(ctx, "autoassigner", func(ctx context.Context) { autoassigner.Run(ctx, autoAssignInterval) })
+	node.singleton(ctx, "unsnoozer", func(ctx context.Context) { conversation.RunUnsnoozer(ctx, unsnoozeInterval) })
+	node.singleton(ctx, "continuity", conversation.RunContinuity)
+	node.singleton(ctx, "sla", func(ctx context.Context) { sla.Run(ctx, slaEvaluationInterval) })
+	node.singleton(ctx, "sla_notifications", func(ctx context.Context) { _ = sla.SendNotifications(ctx) })
+	node.singleton(ctx, "unlinked_media", media.DeleteUnlinkedMedia)
+	node.singleton(ctx, "user_availability", func(ctx context.Context) { user.MonitorUserAvailability(ctx, onUsersOffline(conversation)) })
+	node.singleton(ctx, "draft_cleaner", func(ctx context.Context) { conversation.RunDraftCleaner(ctx, draftRetentionDuration) })
+	node.singleton(ctx, "notification_cleaner", userNotification.RunNotificationCleaner)
+	node.singleton(ctx, "search_log_cleaner", helpCenter.RunSearchLogCleaner)
+	node.singleton(ctx, "embeddings", ai.Run)
+	node.singleton(ctx, "retention", retention.New(retention.Opts{
+		DB:               db,
+		Lo:               initLogger("retention"),
+		ConversationDays: ko.Int("retention.conversation_days"),
+		ContactDays:      ko.Int("retention.contact_days"),
+		ActivityLogDays:  ko.Int("retention.activity_log_days"),
+	}).Run)
 
 	var app = &App{
 		ctx:              ctx,
@@ -360,6 +391,7 @@ func main() {
 		contextLink:      initContextLink(db, i18n),
 		proactive:        initProactive(db, i18n),
 		rateLimit:        rateLimiter,
+		loginLockout:     initLoginLockout(rdb),
 		redis:            rdb,
 		db:               db,
 		fc:               fc,
@@ -369,6 +401,7 @@ func main() {
 		notificationPref: notificationPreference,
 		pushNotification: pushNotification,
 		wsHub:            wsHub,
+		cluster:          node,
 	}
 	app.consts.Store(constants)
 	helpCenterCacheOpts.Logger = log.New(helpCenterCacheLogWriter{lo: app.lo}, "", 0)
@@ -378,12 +411,21 @@ func main() {
 		app.lo.Error("error starting whatsapp ingester, inbound whatsapp messages will not be processed", "error", err)
 	}
 
+	startInboundQueue(app)
+
+	node.start(ctx, app)
+	if node != nil {
+		inbox.SetReceiverRunner(node.receiverRunner())
+	}
 	startInboxes(app, ctx, inbox, conversation, user, conversation.SignAvatarURL, waClient, conversation, makeInboxAuthStatusHook(app))
 
 	// The outgoing scanner needs the inboxes registered, else queued messages fail with "inbox not found".
+	if !node.runsJobs() {
+		messageOutgoingQWorkers = 0
+	}
 	go conversation.Run(ctx, messageIncomingQWorkers, messageOutgoingQWorkers, messageOutgoingScanInterval)
 
-	go whatsappTemplateSyncWorker(ctx, app)
+	node.singleton(ctx, "whatsapp_template_sync", func(ctx context.Context) { whatsappTemplateSyncWorker(ctx, app) })
 
 	g := fastglue.NewGlue()
 	g.SetContext(app)
@@ -400,17 +442,24 @@ func main() {
 		MaxRequestBodySize:   ko.MustInt("app.server.max_body_size"),
 		MaxKeepaliveDuration: ko.MustDuration("app.server.keepalive_timeout"),
 		ReadBufferSize:       ko.Int("app.server.read_buffer_size"),
+		Handler:              instrumentHTTP(recoverPanic(lo, g.Handler())),
 	}
 
-	go func() {
-		lo.Info("server starting", "address", ko.String("app.server.address"))
-		if ko.String("app.server.socket") != "" {
-			lo.Info("server using Unix socket", "socket", ko.String("app.server.socket"))
-		}
-		if err := g.ListenAndServe(ko.String("app.server.address"), ko.String("app.server.socket"), s); err != nil {
-			lo.Fatal("error starting server", "error", err)
-		}
-	}()
+	startMetricsServer(ctx, app, initLogger("metrics"))
+
+	if node.servesWeb() {
+		go func() {
+			lo.Info("server starting", "address", ko.String("app.server.address"))
+			if ko.String("app.server.socket") != "" {
+				lo.Info("server using Unix socket", "socket", ko.String("app.server.socket"))
+			}
+			if err := g.ListenAndServe(ko.String("app.server.address"), ko.String("app.server.socket"), s); err != nil {
+				lo.Fatal("error starting server", "error", err)
+			}
+		}()
+	} else {
+		lo.Info("worker instance, not serving the web app", "mode", node.mode)
+	}
 
 	// Start the app update checker.
 	if ko.Bool("app.check_updates") {
@@ -432,6 +481,10 @@ func main() {
 		}
 	}
 	cancelShutdown()
+	if app.inboundQueue != nil {
+		lo.Info("shutting down inbound webhook queue")
+		app.inboundQueue.Close()
+	}
 	if ing := app.ingester(); ing != nil {
 		lo.Info("shutting down whatsapp ingester")
 		ing.Close()
@@ -461,6 +514,7 @@ func main() {
 	lo.Info("shutting down redis")
 	rdb.Close()
 	lo.Info("shutdown complete")
+	flushErrorTracking()
 }
 
 // onUsersOffline returns a callback for MonitorUserAvailability that broadcasts

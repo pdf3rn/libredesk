@@ -24,12 +24,16 @@
       </template>
     </WebhookForm>
   </LoadingOverlay>
+  <div v-if="!isNewForm" class="mt-10">
+    <WebhookDeliveries :webhookId="props.id" />
+  </div>
 </template>
 
 <script setup>
 import { onMounted, ref, computed } from 'vue'
 import api from '../../../api'
 import WebhookForm from '@/features/admin/webhooks/WebhookForm.vue'
+import WebhookDeliveries from '@/features/admin/webhooks/WebhookDeliveries.vue'
 import LoadingOverlay from '@/components/layout/LoadingOverlay.vue'
 import { CustomBreadcrumb } from '@shared-ui/components/ui/breadcrumb'
 import { Button } from '@shared-ui/components/ui/button'
@@ -39,7 +43,7 @@ import { handleHTTPError } from '@shared-ui/utils/http.js'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useForm } from 'vee-validate'
-import { toTypedSchema } from '@vee-validate/zod'
+import { toTypedSchema } from '@shared-ui/lib/zodSchema'
 import { createFormSchema } from '../../../features/admin/webhooks/formSchema.js'
 
 const router = useRouter()

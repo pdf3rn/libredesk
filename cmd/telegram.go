@@ -100,23 +100,50 @@ func handleTelegramWebhook(r *fastglue.Request) error {
 		return r.SendEnvelope(map[string]string{"status": "ignored"})
 	}
 
+	body := r.RequestCtx.PostBody()
 	var u telegramChannel.Update
-	if err := json.Unmarshal(r.RequestCtx.PostBody(), &u); err != nil {
+	if err := json.Unmarshal(body, &u); err != nil {
 		app.lo.Warn("dropping unparseable telegram update", "inbox_id", inboxID, "error", err)
 		return r.SendEnvelope(map[string]string{"status": "ignored"})
 	}
 
-	ctx, cancel := context.WithTimeout(app.ctx, telegramUpdateTimeout)
-	defer cancel()
-	if err := processTelegramUpdate(ctx, app, inboxID, cfg, u); err != nil {
+	// fasthttp reuses the body buffer once the handler returns.
+	job := inboundJob{Kind: inboundKindTelegram, InboxID: inboxID, Body: append([]byte(nil), body...)}
+	if err := enqueueOrProcess(app, job); err != nil {
 		app.lo.Error("error processing telegram update, asking telegram to retry", "inbox_id", inboxID, "update_id", u.UpdateID, "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "retry later", nil, envelope.GeneralError)
 	}
 	return r.SendEnvelope(map[string]string{"status": "ok"})
 }
 
+// processTelegramDelivery processes an update received by webhook. The inbox is loaded again
+// because it may have changed since the update was queued.
+func processTelegramDelivery(ctx context.Context, app *App, inboxID int, body []byte) error {
+	rec, err := app.inbox.GetDBRecord(inboxID)
+	if err != nil || rec.Channel != telegramChannel.ChannelTelegram {
+		app.lo.Warn("dropping telegram update for a missing inbox", "inbox_id", inboxID, "error", err)
+		return nil
+	}
+	var cfg telegramChannel.Config
+	if err := json.Unmarshal(rec.Config, &cfg); err != nil {
+		return fmt.Errorf("decoding telegram config: %w", err)
+	}
+	if !rec.Enabled || cfg.EffectiveMode() != telegramChannel.ModeWebhook {
+		return nil
+	}
+	var u telegramChannel.Update
+	if err := json.Unmarshal(body, &u); err != nil {
+		app.lo.Warn("dropping unparseable telegram update", "inbox_id", inboxID, "error", err)
+		return nil
+	}
+	return processTelegramUpdate(ctx, app, inboxID, cfg, u)
+}
+
 // processTelegramUpdate turns one Bot API update into a contact, conversation and incoming message.
 func processTelegramUpdate(ctx context.Context, app *App, inboxID int, cfg telegramChannel.Config, u telegramChannel.Update) error {
+	if u.EditedMessage != nil {
+		return processTelegramEdit(app, inboxID, u.EditedMessage)
+	}
 	m := u.Message
 	if m == nil || m.From == nil || m.From.IsBot {
 		return nil
@@ -283,6 +310,28 @@ func fetchTelegramAttachments(ctx context.Context, app *App, cfg telegramChannel
 	}
 }
 
+// processTelegramEdit applies a customer's edit to the message they sent earlier. Only the
+// text or caption can change; edits of messages never stored are ignored.
+func processTelegramEdit(app *App, inboxID int, m *telegramChannel.Message) error {
+	if m.From == nil || m.From.IsBot || m.Chat.Type != "private" {
+		return nil
+	}
+	text := m.Text
+	if text == "" {
+		text = m.Caption
+	}
+	if text == "" {
+		return nil
+	}
+	chatID := strconv.FormatInt(m.Chat.ID, 10)
+	sourceID := "telegram:" + chatID + ":" + strconv.FormatInt(m.MessageID, 10)
+	defer telegramLocks.lock(chatID + ":" + strconv.Itoa(inboxID))()
+	if _, err := app.conversation.EditIncomingMessage(sourceID, text); err != nil {
+		return fmt.Errorf("editing telegram message: %w", err)
+	}
+	return nil
+}
+
 func telegramTextPreview(m *telegramChannel.Message) string {
 	if m.Text != "" {
 		return m.Text
@@ -326,7 +375,7 @@ func prepareTelegramInbox(r *fastglue.Request, app *App, inb *imodels.Inbox) err
 	if cfg.Mode == telegramChannel.ModeWebhook {
 		root, _ := app.setting.GetAppRootURL()
 		if !isPublicWebhookURL(root) {
-			return envelope.NewError(envelope.InputError, "Webhook mode needs the app root URL (Settings → General) to be a public HTTPS address Telegram can reach. Use polling mode otherwise.", nil)
+			return envelope.NewError(envelope.InputError, app.i18n.T("admin.inbox.telegram.error.webhookNeedsPublicURL"), nil)
 		}
 		if cfg.WebhookSecret == "" || strings.Contains(cfg.WebhookSecret, stringutil.PasswordDummy) {
 			secret, err := stringutil.RandomAlphanumeric(48)
@@ -340,7 +389,7 @@ func prepareTelegramInbox(r *fastglue.Request, app *App, inb *imodels.Inbox) err
 	defer cancel()
 	me, err := telegramChannel.NewClient(cfg.BotToken, cfg.APIURL).GetMe(ctx)
 	if err != nil {
-		return envelope.NewError(envelope.InputError, "Telegram rejected the bot token: "+err.Error(), nil)
+		return envelope.NewError(envelope.InputError, app.i18n.Ts("admin.inbox.telegram.error.tokenRejected", "error", err.Error()), nil)
 	}
 	cfg.BotUsername = me.Username
 	if inb.From == "" && me.Username != "" {

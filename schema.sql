@@ -1,6 +1,6 @@
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
-DROP TYPE IF EXISTS "channels" CASCADE; CREATE TYPE "channels" AS ENUM ('email', 'livechat', 'whatsapp', 'telegram');
+DROP TYPE IF EXISTS "channels" CASCADE; CREATE TYPE "channels" AS ENUM ('email', 'livechat', 'whatsapp', 'telegram', 'api', 'messenger', 'instagram');
 DROP TYPE IF EXISTS "message_type" CASCADE; CREATE TYPE "message_type" AS ENUM ('incoming','outgoing','activity');
 DROP TYPE IF EXISTS "message_sender_type" CASCADE; CREATE TYPE "message_sender_type" AS ENUM ('agent','contact');
 DROP TYPE IF EXISTS "message_status" CASCADE; CREATE TYPE "message_status" AS ENUM ('received','sent','failed','pending');
@@ -213,6 +213,27 @@ CREATE TABLE users (
 );
 CREATE INDEX index_tgrm_users_on_email ON users USING GIN (email gin_trgm_ops);
 CREATE INDEX index_tgrm_users_on_phone_number ON users USING GIN (phone_number gin_trgm_ops);
+
+-- Two-factor authentication with an authenticator app. The secret is encrypted with the app
+-- encryption key; enabled_at is NULL while the user is still setting it up.
+CREATE TABLE user_two_factor (
+    user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    secret TEXT NOT NULL,
+    enabled_at TIMESTAMPTZ NULL,
+    -- The last time step a code was accepted for, so a code works only once.
+    last_used_step BIGINT NOT NULL DEFAULT 0
+);
+
+-- One-time codes for signing in without the authenticator app, stored as SHA-256 hashes.
+CREATE TABLE user_recovery_codes (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at TIMESTAMPTZ NULL,
+    CONSTRAINT constraint_user_recovery_codes_unique UNIQUE (user_id, code_hash)
+);
 CREATE INDEX index_tgrm_users_on_full_name ON users USING GIN ((first_name || ' ' || COALESCE(last_name, '')) gin_trgm_ops);
 CREATE INDEX index_users_on_api_key ON users(api_key);
 CREATE INDEX index_users_on_availability_status_when_agent ON users(availability_status) WHERE type = 'agent' AND deleted_at IS NULL;
@@ -339,7 +360,12 @@ CREATE TABLE conversation_messages (
     source_id TEXT NULL,
  	sender_id BIGINT REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE NOT NULL,
     sender_type message_sender_type NOT NULL,
-    meta JSONB DEFAULT '{}'::JSONB NULL
+    meta JSONB DEFAULT '{}'::JSONB NULL,
+    -- Automatic retries of outgoing messages after transient channel errors.
+    send_attempts INT NOT NULL DEFAULT 0,
+    next_send_at TIMESTAMPTZ NULL,
+    -- Until when an instance holds this pending message for sending.
+    send_locked_until TIMESTAMPTZ NULL
 );
 CREATE INDEX index_trgm_conversation_messages_on_text_content ON conversation_messages USING GIN (text_content gin_trgm_ops);
 CREATE INDEX index_conversation_messages_on_conversation_id ON conversation_messages (conversation_id);
@@ -878,6 +904,21 @@ CREATE TABLE ai_assistant_tools (
 CREATE UNIQUE INDEX index_unique_ai_assistant_tools ON ai_assistant_tools(assistant_id, tool_id);
 CREATE INDEX index_ai_assistant_tools_on_assistant_id ON ai_assistant_tools(assistant_id);
 
+-- External bots: an assistant with a row here answers through a webhook instead of a language
+-- model. The secret signs what is sent to the bot; the token lets the bot act on its
+-- conversations through the API. Both are encrypted with the app encryption key.
+DROP TABLE IF EXISTS ai_assistant_webhooks CASCADE;
+CREATE TABLE ai_assistant_webhooks (
+	assistant_id INTEGER PRIMARY KEY REFERENCES ai_assistants(id) ON DELETE CASCADE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	url TEXT NOT NULL,
+	secret TEXT NOT NULL,
+	token TEXT NOT NULL,
+	token_hash TEXT NOT NULL UNIQUE,
+	CONSTRAINT constraint_ai_assistant_webhooks_on_url CHECK (length(url) <= 2048)
+);
+
 DROP TABLE IF EXISTS ai_agent_events CASCADE;
 CREATE TABLE ai_agent_events (
 	id BIGSERIAL PRIMARY KEY,
@@ -996,6 +1037,33 @@ CREATE TABLE webhooks (
 	CONSTRAINT constraint_webhooks_on_secret CHECK (length(secret) <= 255),
 	CONSTRAINT constraint_webhooks_on_events_not_empty CHECK (array_length(events, 1) > 0)
 );
+
+-- Durable outbox of webhook deliveries. Rows are claimed with FOR UPDATE SKIP LOCKED, so several instances can deliver without sending twice.
+DROP TYPE IF EXISTS "webhook_delivery_status" CASCADE; CREATE TYPE "webhook_delivery_status" AS ENUM ('pending', 'delivered', 'failed', 'cancelled');
+DROP TABLE IF EXISTS webhook_deliveries CASCADE;
+CREATE TABLE webhook_deliveries (
+	id BIGSERIAL PRIMARY KEY,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	uuid UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+	webhook_id INT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	event TEXT NOT NULL,
+	body TEXT NOT NULL,
+	status webhook_delivery_status NOT NULL DEFAULT 'pending',
+	attempts INT NOT NULL DEFAULT 0,
+	next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	locked_until TIMESTAMPTZ NULL,
+	-- The webhook's updated_at when it was last attempted; a retry is cancelled if the webhook was edited since.
+	webhook_updated_at TIMESTAMPTZ NULL,
+	last_status_code INT NULL,
+	last_error TEXT NOT NULL DEFAULT '',
+	last_response TEXT NOT NULL DEFAULT '',
+	delivered_at TIMESTAMPTZ NULL,
+	CONSTRAINT constraint_webhook_deliveries_on_event CHECK (length(event) <= 255)
+);
+CREATE INDEX IF NOT EXISTS index_webhook_deliveries_on_due ON webhook_deliveries (next_attempt_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS index_webhook_deliveries_on_webhook_id_created_at ON webhook_deliveries (webhook_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS index_webhook_deliveries_on_updated_at ON webhook_deliveries (updated_at) WHERE status <> 'pending';
 
 DROP TABLE IF EXISTS context_links CASCADE;
 CREATE TABLE context_links (
