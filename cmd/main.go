@@ -38,12 +38,15 @@ import (
 	"github.com/abhinavxd/libredesk/internal/view"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/abhinavxd/libredesk/internal/audience"
 	"github.com/abhinavxd/libredesk/internal/automation"
+	"github.com/abhinavxd/libredesk/internal/campaign"
 	contextlink "github.com/abhinavxd/libredesk/internal/context_link"
 	"github.com/abhinavxd/libredesk/internal/conversation"
 	"github.com/abhinavxd/libredesk/internal/conversation/priority"
 	"github.com/abhinavxd/libredesk/internal/conversation/status"
 	"github.com/abhinavxd/libredesk/internal/helpcenter"
+	"github.com/abhinavxd/libredesk/internal/idempotency"
 	"github.com/abhinavxd/libredesk/internal/importer"
 	"github.com/abhinavxd/libredesk/internal/inbox"
 	"github.com/abhinavxd/libredesk/internal/media"
@@ -118,6 +121,9 @@ type App struct {
 	status             *status.Manager
 	priority           *priority.Manager
 	tag                *tag.Manager
+	audience           *audience.Manager
+	campaign           *campaign.Manager
+	idempotency        *idempotency.Store
 	inbox              *inbox.Manager
 	tmpl               *template.Manager
 	macro              *macro.Manager
@@ -350,6 +356,8 @@ func main() {
 		ContactDays:      ko.Int("retention.contact_days"),
 		ActivityLogDays:  ko.Int("retention.activity_log_days"),
 	}).Run)
+	idempotencyStore := initIdempotency(db)
+	node.singleton(ctx, "idempotency_cleaner", idempotencyStore.Run)
 
 	var app = &App{
 		ctx:              ctx,
@@ -382,6 +390,9 @@ func main() {
 		search:           initSearch(db, i18n, conversation),
 		role:             initRole(db, i18n),
 		tag:              initTag(db, i18n),
+		audience:         initAudience(db, i18n),
+		campaign:         initCampaign(db, i18n, waTemplates),
+		idempotency:      idempotencyStore,
 		macro:            initMacro(db, i18n),
 		ai:               ai,
 		aiAgent:          aiAgent,
@@ -406,7 +417,9 @@ func main() {
 	app.consts.Store(constants)
 	helpCenterCacheOpts.Logger = log.New(helpCenterCacheLogWriter{lo: app.lo}, "", 0)
 
+	conversation.AddIncomingMessageHook(makeConsentKeywordHook(app))
 	waClient.SetAuthErrorHook(makeWhatsAppAuthErrorHook(app))
+	conversation.SetTypingHook(newWhatsAppTypingNotifier(app).Typing)
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester, inbound whatsapp messages will not be processed", "error", err)
 	}
@@ -426,6 +439,7 @@ func main() {
 	go conversation.Run(ctx, messageIncomingQWorkers, messageOutgoingQWorkers, messageOutgoingScanInterval)
 
 	node.singleton(ctx, "whatsapp_template_sync", func(ctx context.Context) { whatsappTemplateSyncWorker(ctx, app) })
+	node.singleton(ctx, "campaigns", func(ctx context.Context) { campaignWorker(ctx, app) })
 
 	g := fastglue.NewGlue()
 	g.SetContext(app)

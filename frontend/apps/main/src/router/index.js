@@ -60,6 +60,67 @@ const routes = [
             name: 'report-breakdown',
             component: () => import('@main/views/reports/BreakdownView.vue'),
             meta: { titleKey: 'report.breakdown.title' }
+          },
+          {
+            path: 'whatsapp-costs',
+            name: 'report-whatsapp-costs',
+            component: () => import('@main/views/reports/WhatsAppCostsView.vue'),
+            meta: { titleKey: 'report.whatsappCosts.title' }
+          }
+        ]
+      },
+      {
+        path: '/campaigns',
+        name: 'campaigns',
+        redirect: '/campaigns/list',
+        children: [
+          {
+            path: 'list',
+            name: 'campaign-list',
+            component: () => import('@main/views/campaigns/CampaignsView.vue'),
+            meta: { titleKey: 'campaign.list.title' }
+          },
+          {
+            path: 'new',
+            name: 'campaign-new',
+            component: () => import('@main/views/campaigns/CampaignFormView.vue'),
+            meta: { titleKey: 'campaign.form.new' }
+          },
+          {
+            path: ':id(\\d+)',
+            name: 'campaign-detail',
+            component: () => import('@main/views/campaigns/CampaignDetailView.vue'),
+            meta: { titleKey: 'campaign.list.title' }
+          },
+          {
+            path: ':id(\\d+)/edit',
+            name: 'campaign-edit',
+            component: () => import('@main/views/campaigns/CampaignFormView.vue'),
+            meta: { titleKey: 'campaign.form.edit' }
+          },
+          {
+            path: 'segments',
+            name: 'campaign-segments',
+            component: () => import('@main/views/campaigns/SegmentsView.vue'),
+            meta: { titleKey: 'campaign.segment.title' }
+          },
+          {
+            path: 'segments/new',
+            name: 'campaign-segment-new',
+            component: () => import('@main/views/campaigns/SegmentFormView.vue'),
+            meta: { titleKey: 'campaign.segment.new' }
+          },
+          {
+            path: 'segments/:id',
+            name: 'campaign-segment-edit',
+            component: () => import('@main/views/campaigns/SegmentFormView.vue'),
+            meta: { titleKey: 'campaign.segment.edit' }
+          },
+          {
+            path: 'settings',
+            name: 'campaign-settings',
+            component: () => import('@main/views/campaigns/MarketingSettingsView.vue'),
+            meta: { titleKey: 'campaign.settings.title' }
           }
         ]
       },

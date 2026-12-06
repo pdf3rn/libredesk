@@ -358,6 +358,12 @@ const deleteMessage = (cuuid, uuid) =>
   http.delete(`/api/v1/conversations/${cuuid}/messages/${uuid}`)
 const getConversationMessages = (uuid, params) =>
   http.get(`/api/v1/conversations/${uuid}/messages`, { params, abortOnRoute: true })
+const cancelScheduledMessage = (cuuid, uuid) =>
+  http.delete(`/api/v1/conversations/${cuuid}/messages/${uuid}/schedule`)
+const sendScheduledMessageNow = (cuuid, uuid) =>
+  http.post(`/api/v1/conversations/${cuuid}/messages/${uuid}/send-now`)
+const setMessageReaction = (cuuid, uuid, emoji) =>
+  http.put(`/api/v1/conversations/${cuuid}/messages/${uuid}/reaction`, { emoji })
 const sendMessage = (uuid, data) =>
   http.post(`/api/v1/conversations/${uuid}/messages`, data, {
     headers: {
@@ -423,6 +429,36 @@ const getOverviewMessageVolume = (params) => http.get('/api/v1/reports/overview/
 const getOverviewTagDistribution = (params) => http.get('/api/v1/reports/overview/tags', { params })
 const getOverviewHeatmap = (params) => http.get('/api/v1/reports/overview/heatmap', { params })
 const getReportBreakdown = (params) => http.get('/api/v1/reports/breakdown', { params })
+const getWhatsAppCosts = (params) => http.get('/api/v1/reports/whatsapp-costs', { params })
+const getWhatsAppRates = () => http.get('/api/v1/reports/whatsapp-costs/rates')
+const updateWhatsAppRates = (data) => http.put('/api/v1/reports/whatsapp-costs/rates', data)
+const getWhatsAppChatLink = (inboxId) => http.get(`/api/v1/inboxes/${inboxId}/whatsapp/chat-link`)
+
+// Contact marketing: consent, tags, import and segments.
+const getContactMarketing = (id) => http.get(`/api/v1/contacts/${id}/marketing`)
+const setContactConsent = (id, data) => http.put(`/api/v1/contacts/${id}/consent`, data)
+const setContactTags = (id, data) => http.put(`/api/v1/contacts/${id}/tags`, data)
+const importContacts = (data) =>
+  http.post('/api/v1/contacts/import', data, { headers: { 'Content-Type': 'multipart/form-data' } })
+const getContactImportStatus = () => http.get('/api/v1/contacts/import')
+const getSegments = () => http.get('/api/v1/contact-segments')
+const getCampaigns = () => http.get('/api/v1/campaigns')
+const getCampaign = (id) => http.get(`/api/v1/campaigns/${id}`)
+const createCampaign = (data) => http.post('/api/v1/campaigns', data)
+const updateCampaign = (id, data) => http.put(`/api/v1/campaigns/${id}`, data)
+const deleteCampaign = (id) => http.delete(`/api/v1/campaigns/${id}`)
+const scheduleCampaign = (id, data) => http.post(`/api/v1/campaigns/${id}/schedule`, data || {})
+const campaignAction = (id, action) => http.post(`/api/v1/campaigns/${id}/${action}`, {})
+const getCampaignReach = (data) => http.post('/api/v1/campaigns/reach', data)
+const getCampaignRecipients = (id, params) => http.get(`/api/v1/campaigns/${id}/recipients`, { params })
+const getSegment = (id) => http.get(`/api/v1/contact-segments/${id}`)
+const createSegment = (data) => http.post('/api/v1/contact-segments', data)
+const updateSegment = (id, data) => http.put(`/api/v1/contact-segments/${id}`, data)
+const deleteSegment = (id) => http.delete(`/api/v1/contact-segments/${id}`)
+const previewSegment = (data) => http.post('/api/v1/contact-segments/preview', data)
+const getSegmentContacts = (id, params) => http.get(`/api/v1/contact-segments/${id}/contacts`, { params })
+const getMarketingSettings = () => http.get('/api/v1/settings/marketing')
+const updateMarketingSettings = (data) => http.put('/api/v1/settings/marketing', data)
 const getLanguage = (lang) => http.get(`/api/v1/lang/${lang}`)
 const getAvailableLanguages = () => http.get('/api/v1/lang')
 const getAPIInboxCredentials = (id) => http.get(`/api/v1/inboxes/${id}/api-credentials`)
@@ -747,6 +783,33 @@ export default {
   getOverviewTagDistribution,
   getOverviewHeatmap,
   getReportBreakdown,
+  getWhatsAppCosts,
+  getWhatsAppRates,
+  updateWhatsAppRates,
+  getWhatsAppChatLink,
+  getContactMarketing,
+  setContactConsent,
+  setContactTags,
+  importContacts,
+  getContactImportStatus,
+  getSegments,
+  getCampaigns,
+  getCampaign,
+  createCampaign,
+  updateCampaign,
+  deleteCampaign,
+  scheduleCampaign,
+  campaignAction,
+  getCampaignReach,
+  getCampaignRecipients,
+  getSegment,
+  createSegment,
+  updateSegment,
+  deleteSegment,
+  previewSegment,
+  getSegmentContacts,
+  getMarketingSettings,
+  updateMarketingSettings,
   getConversationMessage,
   getConversationMessages,
   getConversationTranscript,
@@ -782,6 +845,9 @@ export default {
   sendMessage,
   retryMessage,
   deleteMessage,
+  cancelScheduledMessage,
+  sendScheduledMessageNow,
+  setMessageReaction,
   createUser,
   createInbox,
   getAPIInboxCredentials,

@@ -99,6 +99,7 @@ type articleReferenceStore interface {
 
 // Manager handles the operations related to conversations
 type Manager struct {
+	typingHook                 func(conversationUUID string)
 	q                          queries
 	inboxStore                 inboxStore
 	userStore                  userStore
@@ -128,6 +129,7 @@ type Manager struct {
 	continuityConfig           ContinuityConfig
 	subjectRefFormat           string
 	aiAgent                    AIAgentEngine
+	incomingHooks              []func(models.Message)
 	sendMaxRetries             int
 	sendRetryBackoff           time.Duration
 }
@@ -144,6 +146,12 @@ type AIAgentEngine interface {
 	HandleConversationEvent(conversationID, assigneeUserID int)
 	HandleConversationResolved(conversationID int)
 	AssistantExpectation(userID int) string
+}
+
+// AddIncomingMessageHook registers fn to run for every stored incoming message, before the
+// automations. Hooks are added at startup, before any message is processed.
+func (c *Manager) AddIncomingMessageHook(fn func(models.Message)) {
+	c.incomingHooks = append(c.incomingHooks, fn)
 }
 
 // SetAIAgent wires the AI agent engine after construction to avoid an import cycle.
@@ -430,6 +438,7 @@ type queries struct {
 	UpdateMessageSourceID              *sqlx.Stmt `query:"update-message-source-id"`
 	UpdateMessageSourceIDByUUID        *sqlx.Stmt `query:"update-message-source-id-by-uuid"`
 	ApplyWhatsAppMessageStatus         *sqlx.Stmt `query:"apply-whatsapp-message-status"`
+	RecordWhatsAppPricing              *sqlx.Stmt `query:"record-whatsapp-pricing"`
 	MergeMessageMetaByUUID             *sqlx.Stmt `query:"merge-message-meta-by-uuid"`
 	GetWhatsAppReadReceiptTarget       *sqlx.Stmt `query:"get-whatsapp-read-receipt-target"`
 	UpdateConversationLastInboundAt    *sqlx.Stmt `query:"update-conversation-last-inbound-at"`
@@ -438,6 +447,18 @@ type queries struct {
 	GetReopenableConversationByContact *sqlx.Stmt `query:"get-latest-reopenable-conversation-by-contact-inbox"`
 	DeleteMessage                      *sqlx.Stmt `query:"delete-message"`
 	DeletePrivateMessage               *sqlx.Stmt `query:"delete-private-message"`
+
+	// Scheduled replies and reactions.
+	CancelScheduledMessage      *sqlx.Stmt `query:"cancel-scheduled-message"`
+	SendScheduledMessageNow     *sqlx.Stmt `query:"send-scheduled-message-now"`
+	GetReactionTarget           *sqlx.Stmt `query:"get-reaction-target"`
+	GetReactionTargetBySourceID *sqlx.Stmt `query:"get-reaction-target-by-source-id"`
+	SetAgentReaction            *sqlx.Stmt `query:"set-agent-reaction"`
+	ClearAgentReactions         *sqlx.Stmt `query:"clear-agent-reactions"`
+	SetUserReaction             *sqlx.Stmt `query:"set-user-reaction"`
+	DeleteUserReaction          *sqlx.Stmt `query:"delete-user-reaction"`
+	GetMessageReactions         *sqlx.Stmt `query:"get-message-reactions"`
+	GetLatestIncomingSourceID   *sqlx.Stmt `query:"get-latest-incoming-source-id"`
 
 	// Conversation continuity queries.
 	GetOfflineLiveChatConversations *sqlx.Stmt `query:"get-offline-livechat-conversations"`
@@ -460,6 +481,17 @@ type queries struct {
 // CreateConversation creates a new conversation. If maxConversations > 0, the insert is
 // atomically rejected when the contact already has >= maxConversations in the given window.
 func (c *Manager) CreateConversation(contactID, inboxID int, lastMessage string, lastMessageAt time.Time, subject string, appendRefNumToSubject bool, meta, customAttributes map[string]any, maxConversations int, rateLimitWindow time.Duration) (int, string, error) {
+	return c.createConversation(contactID, inboxID, models.StatusOpen, lastMessage, lastMessageAt, subject, appendRefNumToSubject, meta, customAttributes, maxConversations, rateLimitWindow)
+}
+
+// CreateResolvedConversation creates a conversation that starts resolved, for messages that
+// expect no answer, such as a campaign's. It goes through no status change, so it sends no
+// CSAT survey and counts in no resolution report; the contact's reply reopens it.
+func (c *Manager) CreateResolvedConversation(contactID, inboxID int, meta map[string]any) (int, string, error) {
+	return c.createConversation(contactID, inboxID, models.StatusResolved, "", time.Now(), "", false, meta, nil, 0, 0)
+}
+
+func (c *Manager) createConversation(contactID, inboxID int, status, lastMessage string, lastMessageAt time.Time, subject string, appendRefNumToSubject bool, meta, customAttributes map[string]any, maxConversations int, rateLimitWindow time.Duration) (int, string, error) {
 	var (
 		id     int
 		uuid   string
@@ -489,7 +521,7 @@ func (c *Manager) CreateConversation(contactID, inboxID int, lastMessage string,
 		since = time.Now().Add(-rateLimitWindow)
 	}
 
-	if err := c.q.InsertConversation.QueryRow(contactID, models.StatusOpen, inboxID, lastMessage, lastMessageAt, subject, prefix, appendRefNumToSubject, metaJSON, customAttrsJSON, since, maxConversations, c.subjectRefFormat).Scan(&id, &uuid); err != nil {
+	if err := c.q.InsertConversation.QueryRow(contactID, status, inboxID, lastMessage, lastMessageAt, subject, prefix, appendRefNumToSubject, metaJSON, customAttrsJSON, since, maxConversations, c.subjectRefFormat).Scan(&id, &uuid); err != nil {
 		if err == sql.ErrNoRows {
 			return 0, "", envelope.NewError(envelope.RateLimitError, c.i18n.T("globals.messages.tooManyRequests"), nil)
 		}

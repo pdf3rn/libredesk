@@ -15,7 +15,7 @@ reference_number AS (
     SELECT generate_reference_number($7) AS reference_number
 )
 INSERT INTO conversations
-(contact_id, status_id, inbox_id, last_message, last_message_at, subject, reference_number, meta, custom_attributes)
+(contact_id, status_id, inbox_id, last_message, last_message_at, subject, reference_number, meta, custom_attributes, last_resolved_at)
 SELECT
    $1,
    (SELECT id FROM status_id),
@@ -28,7 +28,10 @@ SELECT
    END,
    (SELECT reference_number FROM reference_number),
    $9,
-   $10
+   $10,
+   -- A conversation created resolved (a campaign message) counts as just resolved, so the
+   -- inbox's reopen window applies to the contact's reply.
+   CASE WHEN (SELECT category FROM conversation_statuses WHERE name = $2) = 'resolved' THEN NOW() END
 WHERE $12::int = 0 OR (SELECT COUNT(*) FROM conversations WHERE contact_id = $1 AND created_at >= $11) < $12::int
 RETURNING id, uuid;
 
@@ -947,10 +950,12 @@ LIMIT 1;
 -- so a conversation's replies go out in order, and a message claimed by another instance is
 -- skipped until it is sent, rescheduled or its claim lapses. The status and claim are checked
 -- again on the locked row, so two instances scanning at once never claim the same message.
+-- A reply scheduled for later is left out until its time, so it holds no other reply back.
 WITH pending AS MATERIALIZED (
     SELECT DISTINCT ON (conversation_id) id
     FROM conversation_messages
     WHERE status = 'pending' AND type = 'outgoing' AND private = false
+      AND (scheduled_at IS NULL OR scheduled_at <= NOW())
       AND NOT (conversation_id = ANY($1::INT[]))
     ORDER BY conversation_id, id
 ),
@@ -959,6 +964,7 @@ due AS (
     FROM pending
     JOIN conversation_messages m ON m.id = pending.id
     WHERE m.status = 'pending'
+      AND (m.scheduled_at IS NULL OR m.scheduled_at <= NOW())
       AND (m.next_send_at IS NULL OR m.next_send_at <= NOW())
       AND (m.send_locked_until IS NULL OR m.send_locked_until <= NOW())
     ORDER BY m.id
@@ -989,6 +995,7 @@ SELECT
     m.sender_type,
     m.sender_id,
     m.meta,
+    m.scheduled_at,
     c.uuid as conversation_uuid,
     m.content_type,
     m.source_id,
@@ -1029,6 +1036,9 @@ SELECT
     m.sender_type,
     m.sender_id,
     m.meta,
+    m.scheduled_at,
+    COALESCE((SELECT json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id, 'sender_type', CASE WHEN ru.type = 'contact' THEN 'contact' ELSE 'agent' END, 'name', TRIM(ru.first_name || ' ' || COALESCE(ru.last_name, ''))) ORDER BY r.created_at)
+        FROM message_reactions r JOIN users ru ON ru.id = r.user_id WHERE r.message_id = m.id), '[]'::json) AS reactions,
     c.uuid as conversation_uuid,
     u.id AS "author.id",
     u.first_name AS "author.first_name",
@@ -1078,6 +1088,9 @@ SELECT
    m.sender_id,
    m.sender_type,
    m.meta,
+   m.scheduled_at,
+   COALESCE((SELECT json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id, 'sender_type', CASE WHEN ru.type = 'contact' THEN 'contact' ELSE 'agent' END, 'name', TRIM(ru.first_name || ' ' || COALESCE(ru.last_name, ''))) ORDER BY r.created_at)
+       FROM message_reactions r JOIN users ru ON ru.id = r.user_id WHERE r.message_id = m.id), '[]'::json) AS reactions,
    $1::uuid AS conversation_uuid,
    u.id AS "author.id",
    u.first_name AS "author.first_name",
@@ -1124,11 +1137,13 @@ inserted_msg AS (
    INSERT INTO conversation_messages (
        "type", status, conversation_id, "content",
        text_content, sender_id, sender_type, private,
-       content_type, source_id, meta
+       content_type, source_id, meta, scheduled_at, created_at
    )
    VALUES (
        $1, $2, (SELECT id FROM conversation_id),
-       $5, $6, $7, $8, $9, $10, $11, $12
+       $5, $6, $7, $8, $9, $10, $11, $12,
+       -- A scheduled reply sits in the timeline at the time it goes out.
+       $13::TIMESTAMPTZ, COALESCE($13::TIMESTAMPTZ, NOW())
    )
    RETURNING *
 )
@@ -1206,6 +1221,20 @@ FROM conversations c
 WHERE m.source_id = $1
   AND c.id = m.conversation_id
 RETURNING m.uuid, c.uuid AS conversation_uuid, m.status, m.meta;
+
+-- name: record-whatsapp-pricing
+-- Keeps the latest pricing Meta sent for an outgoing message. Its first report dates it.
+INSERT INTO whatsapp_message_pricing (message_id, inbox_id, category, pricing_model, pricing_type, billable)
+SELECT m.id, c.inbox_id, $2, $3, $4, $5
+FROM conversation_messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.source_id = $1 AND m.type = 'outgoing'
+ON CONFLICT (message_id) DO UPDATE
+SET category = EXCLUDED.category,
+    pricing_model = EXCLUDED.pricing_model,
+    pricing_type = EXCLUDED.pricing_type,
+    billable = whatsapp_message_pricing.billable OR EXCLUDED.billable,
+    updated_at = NOW();
 
 -- name: get-whatsapp-read-receipt-target
 SELECT cm.source_id, c.inbox_id
@@ -1474,3 +1503,92 @@ SET content = $2,
 FROM conversations c
 WHERE m.source_id = $1 AND m.type = 'incoming' AND c.id = m.conversation_id
 RETURNING m.uuid, c.uuid AS conversation_uuid, m.meta;
+
+-- name: cancel-scheduled-message
+-- Removes a reply scheduled for later, while it has not come due. $3 = sender id, 0 to skip the check.
+WITH deleted AS (
+    DELETE FROM conversation_messages
+    WHERE uuid = $1
+      AND conversation_id = (SELECT id FROM conversations WHERE uuid = $2)
+      AND status = 'pending' AND type = 'outgoing'
+      AND scheduled_at > NOW()
+      AND ($3 = 0 OR sender_id = $3)
+    RETURNING id
+),
+media_unlink AS (
+    UPDATE media SET model_id = 0
+    FROM deleted d
+    WHERE media.model_type = 'messages' AND media.model_id = d.id
+)
+SELECT id FROM deleted;
+
+-- name: send-scheduled-message-now
+-- Brings a scheduled reply forward to now. $3 = sender id, 0 to skip the check.
+UPDATE conversation_messages
+SET scheduled_at = NOW(), created_at = NOW(), updated_at = NOW()
+WHERE uuid = $1
+  AND conversation_id = (SELECT id FROM conversations WHERE uuid = $2)
+  AND status = 'pending' AND type = 'outgoing'
+  AND scheduled_at > NOW()
+  AND ($3 = 0 OR sender_id = $3)
+RETURNING created_at;
+
+-- name: get-reaction-target
+-- The message a reaction applies to, with what the WhatsApp send needs.
+SELECT m.id, m.uuid, m.type, m.private, COALESCE(m.source_id, '') AS source_id, m.sender_id,
+       c.uuid AS conversation_uuid, c.inbox_id, c.contact_id
+FROM conversation_messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.uuid = $1 AND c.uuid = $2;
+
+-- name: get-reaction-target-by-source-id
+-- The message of an inbox a contact's WhatsApp reaction points at.
+SELECT m.id, m.uuid, m.type, m.private, COALESCE(m.source_id, '') AS source_id, m.sender_id,
+       c.uuid AS conversation_uuid, c.inbox_id, c.contact_id
+FROM conversation_messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.source_id = $1 AND c.inbox_id = $2
+ORDER BY m.id DESC
+LIMIT 1;
+
+-- name: set-agent-reaction
+-- The business has one reaction per message on WhatsApp, so an agent's replaces any other agent's.
+WITH cleared AS (
+    DELETE FROM message_reactions r
+    USING users u
+    WHERE r.message_id = $1 AND u.id = r.user_id AND u.type <> 'contact' AND r.user_id <> $2
+)
+INSERT INTO message_reactions (message_id, user_id, emoji)
+VALUES ($1, $2, $3)
+ON CONFLICT (message_id, user_id) DO UPDATE SET emoji = EXCLUDED.emoji, created_at = NOW();
+
+-- name: clear-agent-reactions
+DELETE FROM message_reactions r
+USING users u
+WHERE r.message_id = $1 AND u.id = r.user_id AND u.type <> 'contact';
+
+-- name: set-user-reaction
+INSERT INTO message_reactions (message_id, user_id, emoji)
+VALUES ($1, $2, $3)
+ON CONFLICT (message_id, user_id) DO UPDATE SET emoji = EXCLUDED.emoji, created_at = NOW();
+
+-- name: delete-user-reaction
+DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2;
+
+-- name: get-message-reactions
+SELECT COALESCE(json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id, 'sender_type', CASE WHEN u.type = 'contact' THEN 'contact' ELSE 'agent' END, 'name', TRIM(u.first_name || ' ' || COALESCE(u.last_name, ''))) ORDER BY r.created_at), '[]'::json)
+FROM message_reactions r
+JOIN users u ON u.id = r.user_id
+WHERE r.message_id = $1;
+
+-- name: get-latest-incoming-source-id
+-- The contact's latest WhatsApp message, which Meta's typing indicator is attached to.
+SELECT COALESCE(m.source_id, '') AS source_id, c.inbox_id
+FROM conversations c
+JOIN inboxes i ON i.id = c.inbox_id AND i.channel = 'whatsapp'
+LEFT JOIN LATERAL (
+    SELECT source_id, created_at FROM conversation_messages
+    WHERE conversation_id = c.id AND type = 'incoming' AND source_id > ''
+    ORDER BY id DESC LIMIT 1
+) m ON TRUE
+WHERE c.uuid = $1 AND m.created_at > NOW() - INTERVAL '24 hours';

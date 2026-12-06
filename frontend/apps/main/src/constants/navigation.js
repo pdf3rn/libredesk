@@ -10,6 +10,35 @@ export const reportsNavItems = [
     href: '/reports/breakdown',
     permission: 'reports:manage',
     icon: 'Table2'
+  },
+  {
+    titleKey: 'report.whatsappCosts.title',
+    href: '/reports/whatsapp-costs',
+    permission: 'reports:manage',
+    icon: 'Coins'
+  }
+]
+
+export const campaignsNavItems = [
+  {
+    titleKey: 'campaign.list.title',
+    href: '/campaigns/list',
+    permission: 'campaigns:manage',
+    // Campaign pages live at /campaigns/new and /campaigns/<id>.
+    activeMatch: '^/campaigns/(list|new|\\d+)',
+    icon: 'Megaphone'
+  },
+  {
+    titleKey: 'campaign.segment.title',
+    href: '/campaigns/segments',
+    permission: 'campaigns:manage',
+    icon: 'Filter'
+  },
+  {
+    titleKey: 'campaign.settings.title',
+    href: '/campaigns/settings',
+    permission: 'campaigns:manage',
+    icon: 'MessageSquareOff'
   }
 ]
 

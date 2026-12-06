@@ -17,11 +17,13 @@ import (
 	"github.com/abhinavxd/libredesk/internal/ai"
 	"github.com/abhinavxd/libredesk/internal/aiagent"
 	"github.com/abhinavxd/libredesk/internal/antivirus"
+	"github.com/abhinavxd/libredesk/internal/audience"
 	auth_ "github.com/abhinavxd/libredesk/internal/auth"
 	"github.com/abhinavxd/libredesk/internal/authz"
 	"github.com/abhinavxd/libredesk/internal/autoassigner"
 	"github.com/abhinavxd/libredesk/internal/automation"
 	businesshours "github.com/abhinavxd/libredesk/internal/business_hours"
+	"github.com/abhinavxd/libredesk/internal/campaign"
 	"github.com/abhinavxd/libredesk/internal/colorlog"
 	contextlink "github.com/abhinavxd/libredesk/internal/context_link"
 	"github.com/abhinavxd/libredesk/internal/conversation"
@@ -30,6 +32,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/csat"
 	customAttribute "github.com/abhinavxd/libredesk/internal/custom_attribute"
 	"github.com/abhinavxd/libredesk/internal/helpcenter"
+	"github.com/abhinavxd/libredesk/internal/idempotency"
 	"github.com/abhinavxd/libredesk/internal/importer"
 	"github.com/abhinavxd/libredesk/internal/inbox"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/email"
@@ -339,6 +342,33 @@ func initConversations(
 }
 
 // initTag inits tag manager.
+// initIdempotency initializes the store of API idempotency keys.
+func initIdempotency(db *sqlx.DB) *idempotency.Store {
+	s, err := idempotency.New(db, initLogger("idempotency"))
+	if err != nil {
+		log.Fatalf("error initializing idempotency keys: %v", err)
+	}
+	return s
+}
+
+// initCampaign initializes the WhatsApp campaign manager.
+func initCampaign(db *sqlx.DB, i18n *i18n.I18n, templates *whatsappTemplate.Manager) *campaign.Manager {
+	mgr, err := campaign.New(campaign.Opts{DB: db, Lo: initLogger("campaign"), I18n: i18n, Templates: templates})
+	if err != nil {
+		log.Fatalf("error initializing campaigns: %v", err)
+	}
+	return mgr
+}
+
+func initAudience(db *sqlx.DB, i18n *i18n.I18n) *audience.Manager {
+	mgr, err := audience.New(audience.Opts{DB: db, Lo: initLogger("audience"), I18n: i18n})
+	if err != nil {
+		log.Fatalf("error initializing audience: %v", err)
+	}
+	mgr.SetKeywords(keywordSettingsFromConfig())
+	return mgr
+}
+
 func initTag(db *sqlx.DB, i18n *i18n.I18n) *tag.Manager {
 	var lo = initLogger("tag_manager")
 	mgr, err := tag.New(tag.Opts{
@@ -542,6 +572,9 @@ func reloadSettingsLocal(app *App) error {
 	}
 	newConsts := initConstants()
 	app.consts.Store(newConsts)
+	if app.audience != nil {
+		app.audience.SetKeywords(keywordSettingsFromConfig())
+	}
 	return nil
 }
 

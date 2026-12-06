@@ -365,3 +365,257 @@ Dos canales nuevos (Admin > Canales > Buzones > Nuevo > Messenger / Instagram) s
   - el servidor rechaza DeepSeek como proveedor de embeddings con un mensaje que propone OpenAI u Ollama;
   - el formulario lo explica.
 - Para la base de conocimiento con DeepSeek en el chat se puede usar Ollama en local (por ejemplo `nomic-embed-text` o `bge-m3`) como proveedor de embeddings. Así ningún texto sale del servidor para indexarse.
+
+## Fase 9: contactos para campañas
+
+Esta fase prepara los contactos para las campañas de WhatsApp de la fase 10. Todo está en el menú **Campañas**, que ven los roles con el permiso `campaigns:manage`.
+
+### Importación de contactos desde CSV
+
+- **Permiso:** `contacts:import`. El botón Importar está en la lista de contactos.
+- **Columnas:** `first_name`, `last_name`, `email`, `phone`, `phone_country`, `country`, `tags`, `marketing_consent` y `attr.<clave>`. El orden no importa y las columnas que no se reconocen se ignoran. Hace falta al menos `email` o `phone`.
+  - **Teléfono:** puede llevar `+`, `00`, espacios y guiones. Si no lleva prefijo de país, se usa `phone_country` de la fila o el país por defecto que se elige al importar. El número se guarda como identidad de WhatsApp (`34600112233`).
+  - **País:** código ISO (`ES`, `MX`). Si falta, se usa el del teléfono, para que funcionen los segmentos por país.
+  - **Etiquetas:** separadas por `;` o `|`. Las que no existen se crean.
+  - **Consentimiento:** `yes`/`sí`/`si`/`true`/`1` o `no`/`false`/`0`. Vacío deja el que tenga el contacto.
+  - **Atributos:** `attr.plan` escribe el atributo de contacto `plan`. Si alguna columna nombra un atributo que no existe, la importación se rechaza antes de empezar. Los atributos numéricos y de sí/no se convierten a su tipo, y una fila con un valor que no encaja da error; el resto se guarda como texto.
+- **Contactos existentes:** se buscan por número de WhatsApp y después por email, y se actualizan. Un email solo se escribe si el contacto no tenía.
+- **Seguimiento:** la importación corre en segundo plano, como la de agentes. El diálogo muestra filas correctas, filas con error y un registro con la línea y el motivo de cada error (hasta 200). Límite: 50.000 filas.
+
+### Segmentos
+
+- **Definición:** un segmento es un conjunto de reglas que se evalúan al usarlo, así que siempre está al día. Se combinan con "todas" o "alguna" (hasta 20 reglas):
+  - etiqueta: la tiene o no;
+  - canal: tiene identidad de WhatsApp, email, teléfono, Telegram, Messenger, Instagram, API o chat web;
+  - consentimiento: aceptado, sin dar o dado de baja;
+  - país;
+  - atributo de contacto: igual, distinto, contiene, existe o no existe;
+  - fecha de alta y de la última conversación: en los últimos N días o hace más de N días.
+- **Vista previa:** el formulario muestra en directo cuántos contactos cumplen las reglas y la primera página.
+- **Exportación:** CSV con nombre, email, teléfono, país, WhatsApp, etiquetas y consentimiento. Lleva BOM para que Excel lea bien los acentos, y escapa los valores que empiezan por `=`, `+`, `-` o `@`.
+- **Seguridad:** las reglas se validan en el servidor y todos los valores van como parámetros SQL; una regla desconocida devuelve 400. Las consultas tienen un límite de 30 segundos.
+
+### Consentimiento de marketing y bajas
+
+- **Estado por contacto:** sin dar, aceptado o dado de baja. Se ve y se cambia en la ficha del contacto, en el bloque Marketing, junto con sus etiquetas.
+- **Historial:** cada cambio guarda el origen (agente, importación, palabra clave o API), quién lo hizo y una nota.
+- **Palabras clave:** si un contacto escribe solo una palabra de baja (por defecto `STOP`, `BAJA`, `UNSUBSCRIBE`, `CANCELAR`), queda dado de baja. Si escribe una de alta (`START`, `ALTA`, `SUBSCRIBE`), vuelve a aceptar.
+  - No distingue mayúsculas, acentos ni signos: "¡Baja!" cuenta, pero "baja por favor no me escribáis más" no, para no dar de baja a quien solo menciona la palabra.
+  - Funciona en todos los canales menos el email.
+  - Deja una nota privada en la conversación y, si está configurada, envía una respuesta automática ("Te hemos dado de baja. Escribe ALTA para volver.").
+  - Las palabras y las respuestas se configuran en Campañas → Palabras de baja.
+- **Uso en la fase 10:** las campañas solo se enviarán a contactos que no estén dados de baja.
+
+## Fase 10: campañas de WhatsApp
+
+Campañas → Campañas de WhatsApp. Necesita el permiso `campaigns:manage`.
+
+### Qué es una campaña
+
+- **Contenido:** una plantilla de WhatsApp aprobada de un buzón, enviada a los contactos de un segmento (Fase 9).
+- **Variables de la plantilla:** cada una se rellena con texto fijo, con datos del contacto o con ambos.
+  - Datos disponibles: `{{first_name}}`, `{{last_name}}`, `{{full_name}}`, `{{email}}`, `{{phone}}`, `{{country}}` y `{{attr.<clave>}}` para los atributos de contacto.
+  - **Valor de reserva:** `{{first_name|cliente}}` se usa con los contactos que no tienen el dato.
+  - Un contacto que llegó sin nombre tiene su número como nombre; ese nombre se trata como vacío, así que el saludo usa el valor de reserva y no dice "Hola +34…".
+  - Si una variable queda vacía para un contacto y no tiene valor de reserva, ese contacto se marca como fallido, porque Meta rechaza los parámetros vacíos.
+  - Los saltos de línea y las series de espacios se limpian, porque Meta también los rechaza en los parámetros.
+- **Quién la recibe:** "solo quien ha aceptado" (por defecto) o "todos menos los dados de baja". Los contactos dados de baja nunca la reciben.
+- **Ritmo:** de 1 a 600 mensajes por minuto, 60 por defecto.
+- **Formulario:**
+  - muestra una vista previa del mensaje con un contacto de ejemplo;
+  - muestra cuántos contactos del segmento tienen WhatsApp y cuántos la recibirán;
+  - calcula cuánto tardará el envío.
+
+### Envío
+
+- **Estados:** borrador → programada → enviando → completada. Mientras se envía se puede pausar, reanudar o cancelar. Una campaña programada puede volver a borrador.
+- **Audiencia:**
+  - **Momento:** se toma cuando la campaña empieza, no cuando se guarda ni cuando se programa. Un contacto que entra en el segmento después no la recibe.
+  - **Excluidos:** los contactos sin WhatsApp o sin consentimiento quedan como excluidos, con el motivo, para que el informe cuadre con el segmento.
+  - **Comprobación antes de cada mensaje:** se vuelve a mirar el consentimiento, por si el contacto ha escrito BAJA durante el envío.
+- **Dónde queda cada mensaje:**
+  - si el contacto tiene una conversación abierta en el buzón, el mensaje se añade a ella;
+  - si no, se crea una conversación ya resuelta, para no llenar la bandeja con miles de conversaciones abiertas.
+- **Conversaciones resueltas que crea una campaña:**
+  - No envían encuesta CSAT ni cuentan en los informes de resolución.
+  - La respuesta del contacto la reabre aunque el buzón no reabra conversaciones resueltas: durante 7 días, la respuesta va a la conversación del mensaje de la campaña.
+- **Pausa automática:** la campaña se pausa sola, con el motivo a la vista, si la plantilla deja de estar aprobada (Meta la pausa o la rechaza) o si el buzón se desactiva. Al reanudar se vuelve a comprobar la plantilla.
+- **Varias instancias:** el envío corre en una sola instancia del clúster.
+  - Los turnos de envío y los destinatarios se reservan en la base de datos, así que dos procesos tampoco enviarían el mismo mensaje.
+  - Si una instancia se para con destinatarios a medio enviar, a los 10 minutos esos destinatarios se marcan como fallidos ("interrumpido"). No se reintentan, para no mandar un mensaje dos veces.
+- **Fin de la campaña:**
+  - "Completada" significa que todos los mensajes están en la cola de salida.
+  - La entrega la confirma después WhatsApp. Por eso el detalle se sigue actualizando durante una hora.
+
+### Informe
+
+- **Embudo:** destinatarios, enviados, entregados, leídos, respondieron, fallidos y excluidos, con su porcentaje.
+  - Los porcentajes de envío se calculan sobre los mensajes que salieron.
+  - Leído y entregado se cuentan aunque los avisos de WhatsApp lleguen desordenados.
+  - "Respondieron" es cualquier mensaje del contacto en la conversación después del envío.
+- **Destinatarios:**
+  - filtro por estado;
+  - enlace a la conversación;
+  - motivo de cada fallo: el error de Meta (por ejemplo `(#131026) Message undeliverable`) o el motivo de la exclusión.
+- **CSV:** un destinatario por fila, con estado, motivo, fechas de envío, entrega y lectura, si respondió y la conversación.
+- **Segmentos:** un segmento usado por una campaña no se puede borrar.
+
+### Límites
+
+- **Meta:** sigue aplicando sus propios límites, como los mensajes de marketing por usuario o los niveles de mensajes diarios del número. Lo que Meta rechaza aparece como fallido con su código.
+  - Un ritmo bajo y enviar solo a quien ha aceptado protegen la calificación de calidad del número.
+- **Contenido:** solo se envían plantillas de texto, como en las conversaciones. Las cabeceras con imagen, vídeo o documento no están soportadas todavía.
+
+## Fase 11: mensajería
+
+### Enviar más tarde
+
+- **Dónde:** en la caja de respuesta, la flecha junto a "Enviar" → "Enviar más tarde".
+  - Atajos: dentro de 1 hora, mañana a las 9:00 y el lunes a las 9:00, o cualquier fecha y hora.
+  - Una vez elegida la hora, aparece sobre la caja ("Se envía el…") y el botón pasa a decir "Programar". La × la quita y la respuesta vuelve a salir en el momento.
+- **Límites:**
+  - Entre 30 segundos y 30 días por delante.
+  - Solo respuestas al contacto, no notas privadas.
+  - En WhatsApp, una respuesta libre necesita que la ventana de 24 horas siga abierta a la hora elegida. Si no lo estará, se rechaza al programar, no al enviar. Una plantilla se puede programar sin ventana.
+- **En la conversación:**
+  - La respuesta aparece en el momento en que saldrá, con "Programado para…" y los botones "Enviar ya" y "Cancelar". Puede cancelarla quien la escribió o un administrador.
+  - No cambia la vista previa de la conversación en la lista hasta que sale.
+  - Al salir cuenta como cualquier respuesta: tiempos de primera respuesta, SLA y automatizaciones se calculan entonces, no al programarla.
+- **Cola de salida:**
+  - Una respuesta programada no retiene a las demás: lo que se envía después sale en su orden.
+  - "Enviar ya" la adelanta a ese momento. Cancelar la borra, siempre que no haya llegado su hora; si ya salió, el aviso lo dice.
+  - Usa los mismos reintentos que el resto de mensajes.
+
+### Botones y listas (WhatsApp)
+
+- **Dónde:** botón "Añadir botones o lista" de la caja de respuesta, solo en conversaciones de WhatsApp.
+- **Tipos:**
+  - **Botones de respuesta:** de 1 a 3, de hasta 20 caracteres y con títulos distintos.
+  - **Lista:** un texto de botón de hasta 20 caracteres y de 1 a 10 opciones, con título de hasta 24 caracteres y descripción opcional de hasta 72.
+  - En los dos se puede añadir un pie de hasta 60 caracteres.
+- **Contenido:** el texto de la respuesta es el cuerpo del mensaje, de hasta 1024 caracteres. No admite adjuntos.
+- **Ventana:** como cualquier mensaje libre, solo dentro de la ventana de 24 horas.
+- **Respuesta del contacto:** el botón o la opción que pulsa llega como un mensaje de texto con su título.
+- **En la conversación:** el mensaje muestra las opciones que se ofrecieron.
+- **API:** `whatsapp_interactive` en el envío de mensajes, con `type` (`button` o `list`), `buttons` o `list_button` y `rows`, y `footer`.
+
+### Reacciones
+
+- **Del contacto:** las reacciones que pone en WhatsApp aparecen bajo el mensaje y se actualizan en directo, también cuando la cambia o la quita.
+  - Una reacción no es un mensaje: no crea filas en la conversación, no la reabre y no alarga la ventana de 24 horas.
+- **Del agente:** al pasar el ratón por un mensaje de WhatsApp, el icono de la cara abre seis reacciones rápidas.
+  - Se envían a WhatsApp en el momento y se pueden quitar.
+  - WhatsApp guarda una reacción por mensaje para la empresa, así que la de un agente sustituye a la de otro.
+  - Solo en mensajes que pasaron por WhatsApp y con la ventana de 24 horas abierta.
+- **API:** `PUT /api/v1/conversations/{uuid}/messages/{uuid}/reaction` con `{"emoji": "👍"}`, o con `""` para quitarla. Las reacciones van en el campo `reactions` de cada mensaje.
+
+### Indicador de "escribiendo" (WhatsApp)
+
+- Mientras un agente escribe una respuesta, el contacto ve "escribiendo…" en WhatsApp. Con las notas privadas no.
+- **Ritmo:** se envía como mucho una vez cada 20 segundos por conversación, porque Meta lo muestra hasta 25 segundos o hasta que llega la respuesta.
+- **Efecto secundario:** Meta marca a la vez como leído el último mensaje del contacto. LibreDesk ya lo marca como leído cuando un agente abre la conversación.
+- Funciona también con las respuestas del asistente de IA.
+
+### Ubicación
+
+- Las ubicaciones que envía el contacto ya llegaban como texto con el nombre del sitio y un enlace a Google Maps. Enviar ubicaciones desde LibreDesk no está incluido en esta fase.
+
+### Base de datos
+
+- Migración `v2.10.0-rc.3.10`:
+  - añade `scheduled_at` a `conversation_messages`, con un índice parcial para las respuestas pendientes;
+  - crea la tabla `message_reactions`: una reacción por persona y mensaje.
+
+## Fase 12: integraciones
+
+La guía para integradores, con ejemplos de llamadas y de configuración de asistentes, está en [INTEGRACIONES.md](INTEGRACIONES.md).
+
+### Envío directo de WhatsApp por API
+
+- **Endpoint:** `POST /api/v1/whatsapp/messages`, con clave de API (`Authorization: token clave:secreto`) o con sesión. Necesita el permiso `messages:write`, y `contacts:write` si el destinatario se da por teléfono.
+- **Destinatario:** un `contact_id` o un `phone_number` con su país (`phone_number_country_code`). Un número nuevo crea el contacto.
+- **Contenido:** texto libre (`message`), una plantilla aprobada (`whatsapp_template_id` y `whatsapp_template_params`), adjuntos ya subidos, botones o lista (`whatsapp_interactive`) y `scheduled_at` para enviarlo más tarde.
+- **Conversación:**
+  - Usa la conversación abierta del contacto en esa bandeja, o crea una.
+  - Si el envío falla, una conversación recién creada se borra.
+  - La respuesta indica `conversation_uuid`, `conversation_created`, `contact_id` y el mensaje.
+- **Mismas reglas que un agente:**
+  - Ventana de 24 horas para el texto libre y validación de plantillas.
+  - Contactos bloqueados rechazados.
+  - Si la conversación abierta es de un equipo al que el dueño de la clave no tiene acceso, se rechaza.
+
+### Idempotencia
+
+- **Cabecera:** `Idempotency-Key`, de hasta 255 caracteres. Vale en el envío directo, en `POST /api/v1/conversations` y en `POST /api/v1/conversations/{uuid}/messages`.
+- **Reintento con la misma clave y la misma petición:** devuelve la primera respuesta, con la cabecera `Idempotent-Replayed: true`, y no envía nada.
+- **Misma clave con otra petición:** 422.
+- **Mientras la primera sigue en curso:** 409.
+- **Errores:** un 5xx o un 429 libera la clave para que el reintento se ejecute. Cualquier otra respuesta, también un 4xx, queda guardada.
+- **Ámbito y retención:**
+  - Las claves son por usuario y se guardan 24 horas.
+  - Una petición que muere a medias deja de bloquear su clave a los 5 minutos.
+  - Un trabajo horario borra las caducadas.
+
+### Enlace y código QR para chatear
+
+- **Dónde:** al editar una bandeja de WhatsApp, la tarjeta "Enlace y código QR para chatear".
+- **Número:** se pide a Meta (el número visible y el nombre verificado) y se guarda una hora en memoria. Si cambia la configuración de la bandeja, se vuelve a pedir.
+- **Mensaje inicial:** opcional. Va en el enlace `wa.me` como `?text=`.
+- **Acciones:** copiar el enlace, abrirlo y descargar el QR en PNG de 512 px, listo para imprimir.
+- **API:** `GET /api/v1/inboxes/{id}/whatsapp/chat-link` (permiso `inboxes:manage`).
+
+### Informe de costes de Meta
+
+- **Origen de los datos:**
+  - Los avisos de estado de Meta (enviado, entregado) traen el bloque `pricing`: categoría, si se factura, modelo y tipo de precio.
+  - Se guarda uno por mensaje saliente en `whatsapp_message_pricing`, con la fecha del primer aviso.
+  - Un aviso posterior actualiza la categoría, y un mensaje facturable no deja de serlo.
+  - No guardar un precio nunca hace que Meta reenvíe el aviso.
+- **Página:** Informes → "Costes de WhatsApp".
+  - Por bandeja o todas, y por hoy, 7, 30 o 90 días.
+  - Totales de mensajes, facturables y coste estimado.
+  - Desglose por categoría, por día y por bandeja.
+  - Exportación CSV.
+- **Tarifas:**
+  - El botón "Tarifas" fija la moneda y el precio por mensaje facturable de marketing, utilidad, autenticación y servicio, con valores de 0 a 100.
+  - Las variantes (`marketing_lite`, `authentication_international`) usan la tarifa de su categoría base. Las categorías desconocidas cuentan como gratuitas.
+  - Se guardan en el ajuste `whatsapp.rates`.
+- **Límite:** es una estimación con una tarifa por categoría. Meta cobra según el país del destinatario, y la cifra definitiva es la de su factura.
+- **API:**
+  - `GET /api/v1/reports/whatsapp-costs?days=30&inbox_id=0&format=csv`
+  - `GET` y `PUT /api/v1/reports/whatsapp-costs/rates`
+  - Permiso `reports:manage`.
+
+### Servidor MCP
+
+- **Qué es:** un endpoint del Model Context Protocol para que asistentes de IA (Claude, ChatGPT, Cursor…) lean y respondan conversaciones.
+- **Activación:** está desactivado salvo con `[mcp] enabled = true` en `config.toml`. Queda en `POST /api/v1/mcp`.
+- **Transporte:** HTTP "streamable". Cada petición JSON-RPC recibe una respuesta JSON; no hay flujo SSE ni sesiones.
+  - Versiones de protocolo: 2025-06-18, 2025-03-26 y 2024-11-05.
+  - Sin lotes.
+  - Las notificaciones reciben 202.
+- **Seguridad:**
+  - Solo acepta claves de API. Con cookies de sesión responde 401.
+  - Rechaza cualquier cabecera `Origin` que no sea la de la propia instalación, como protección contra DNS rebinding.
+  - Aplica el límite por clave de `[rate_limit.api]`.
+- **Herramientas:**
+  - `list_inboxes`
+  - `search_conversations`: por número de referencia o email del contacto.
+  - `search_messages`: por texto.
+  - `get_conversation`: estado, contacto y los últimos mensajes en orden.
+  - `send_reply`
+  - `add_private_note`
+  - `send_whatsapp_message`: el mismo envío directo.
+- **Permisos:**
+  - Cada herramienta exige el permiso del agente que corresponde, y `tools/list` solo muestra las que el dueño de la clave puede usar.
+  - El acceso a cada conversación se comprueba igual que en la interfaz.
+- **Errores:**
+  - Un error de una herramienta vuelve como resultado con `isError`, con el mensaje que vería un agente, para que el asistente pueda corregirse.
+  - Los argumentos desconocidos se rechazan nombrando el campo.
+- **Probado** con el cliente oficial del SDK de MCP para Python (versión 2.3).
+
+### Base de datos
+
+- Migración `v2.10.0-rc.3.11`:
+  - crea `api_idempotency_keys` (clave única por usuario, con índice por fecha) y `whatsapp_message_pricing`;
+  - añade el ajuste `whatsapp.rates`.

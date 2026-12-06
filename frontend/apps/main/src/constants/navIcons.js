@@ -1,6 +1,10 @@
 import {
   BarChart3,
   Table2,
+  Coins,
+  Filter,
+  Megaphone,
+  MessageSquareOff,
   Bell,
   Bot,
   BookOpen,
@@ -37,6 +41,10 @@ import WhatsAppIcon from '@main/components/icons/WhatsAppIcon.vue'
 export const navIconMap = {
   BarChart3,
   Table2,
+  Coins,
+  Filter,
+  Megaphone,
+  MessageSquareOff,
   Bell,
   Bot,
   BookOpen,

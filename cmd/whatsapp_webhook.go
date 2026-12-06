@@ -143,6 +143,11 @@ func processWhatsAppPayload(ctx context.Context, app *App, inboxID int, payload 
 				app.lo.Error("error applying whatsapp status update", "wa_message_id", st.MessageID, "status", st.Status, "error", err)
 				errs = append(errs, err)
 			}
+			continue
+		}
+		if p := st.Pricing; p != nil {
+			// Losing a cost record is better than redelivering the status, so this does not fail the delivery.
+			_ = app.conversation.RecordWhatsAppPricing(st.MessageID, p.Category, p.PricingModel, p.Type, p.Billable)
 		}
 	}
 
@@ -181,10 +186,12 @@ func ingestWhatsAppMessage(ctx context.Context, app *App, inboxID int, m whatsap
 		return fmt.Errorf("missing message id or sender")
 	}
 
-	// Reactions and sync/welcome events would otherwise land as placeholder rows and reset the 24h window.
+	// Sync/welcome events would otherwise land as placeholder rows and reset the 24h window.
 	switch m.Type {
-	case "reaction", "ephemeral", "request_welcome":
+	case "ephemeral", "request_welcome":
 		return nil
+	case "reaction":
+		return applyWhatsAppReaction(app, inboxID, m)
 	case "system":
 		return applyWhatsAppSystemEvent(app, m)
 	}
@@ -242,6 +249,10 @@ func ingestWhatsAppMessage(ctx context.Context, app *App, inboxID int, m whatsap
 	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
 		// Reuse a recently-resolved conversation. The message insert hook reopens it.
 		conversationID, conversationUUID, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		// A reply to a campaign joins the conversation the campaign message went to.
+		conversationID, conversationUUID, err = app.campaign.RecentConversation(contactID, inboxID)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		conversationID, conversationUUID, err = app.conversation.CreateConversation(
@@ -628,4 +639,35 @@ func markWhatsAppMessageRead(app *App, inboxID int, sourceID string) {
 	if err := app.whatsappClient.MarkRead(ctx, cfg.Account(), sourceID); err != nil {
 		app.lo.Warn("error marking whatsapp message read", "inbox_id", inboxID, "source_id", sourceID, "error", err)
 	}
+}
+
+// applyWhatsAppReaction puts a contact's reaction on the message it points at. A reaction is not a
+// message: it creates no row, opens no conversation and leaves the 24h window as it is.
+func applyWhatsAppReaction(app *App, inboxID int, m whatsapp.ParsedMessage) error {
+	if m.ReactionMessageID == "" {
+		return nil
+	}
+	inbRec, _, err := resolveWhatsAppInbox(app, inboxID, m.PhoneNumberID)
+	if errors.Is(err, errNoEnabledWhatsAppInbox) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("resolving inbox: %w", err)
+	}
+	contactID, err := app.user.GetContactIDByChannelIdentity(whatsappChannel.ChannelWhatsApp, m.From)
+	if err != nil {
+		var ee envelope.Error
+		if errors.As(err, &ee) && ee.ErrorType == envelope.NotFoundError {
+			return nil
+		}
+		return fmt.Errorf("resolving contact: %w", err)
+	}
+	applied, err := app.conversation.ApplyWhatsAppReaction(inbRec.ID, contactID, m.ReactionMessageID, m.ReactionEmoji)
+	if err != nil {
+		return fmt.Errorf("applying reaction: %w", err)
+	}
+	if !applied {
+		app.lo.Debug("whatsapp reaction to an unknown message ignored", "inbox_id", inbRec.ID, "target", m.ReactionMessageID)
+	}
+	return nil
 }

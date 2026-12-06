@@ -71,6 +71,20 @@ func (c *Client) ValidateCredentials(ctx context.Context, acc Account) error {
 	return c.checkPhoneNumberInWABA(ctx, acc)
 }
 
+// GetPhoneNumber returns the number customers see for the account's phone number ID.
+func (c *Client) GetPhoneNumber(ctx context.Context, acc Account) (PhoneNumber, error) {
+	endpoint := fmt.Sprintf("%s/%s/%s?fields=display_phone_number,verified_name", c.baseURL, acc.Version(), acc.PhoneNumberID)
+	body, err := c.doRequest(ctx, http.MethodGet, endpoint, nil, acc)
+	if err != nil {
+		return PhoneNumber{}, err
+	}
+	var pn PhoneNumber
+	if err := json.Unmarshal(body, &pn); err != nil {
+		return PhoneNumber{}, fmt.Errorf("decoding phone number: %w", err)
+	}
+	return pn, nil
+}
+
 // checkPhoneNumberInWABA rejects a phone-number ID that belongs to a different WABA reachable with the same token.
 func (c *Client) checkPhoneNumberInWABA(ctx context.Context, acc Account) error {
 	endpoint := fmt.Sprintf("%s/%s/%s/phone_numbers?limit=100", c.baseURL, acc.Version(), acc.WABAID)
@@ -132,6 +146,46 @@ func (c *Client) SendMedia(ctx context.Context, acc Account, toPhone, mediaType,
 		payload["context"] = map[string]string{"message_id": replyToID}
 	}
 	return c.sendMessage(ctx, acc, payload)
+}
+
+// SendInteractive sends a message with reply buttons or a list. Meta only delivers it inside the 24h window.
+func (c *Client) SendInteractive(ctx context.Context, acc Account, toPhone string, interactive map[string]any, replyToID string) (string, error) {
+	payload := map[string]any{
+		"messaging_product": "whatsapp",
+		"recipient_type":    "individual",
+		"to":                toPhone,
+		"type":              "interactive",
+		"interactive":       interactive,
+	}
+	if replyToID != "" {
+		payload["context"] = map[string]string{"message_id": replyToID}
+	}
+	return c.sendMessage(ctx, acc, payload)
+}
+
+// SendReaction puts an emoji on a message of the chat. An empty emoji removes the business's reaction.
+func (c *Client) SendReaction(ctx context.Context, acc Account, toPhone, messageID, emoji string) (string, error) {
+	return c.sendMessage(ctx, acc, map[string]any{
+		"messaging_product": "whatsapp",
+		"recipient_type":    "individual",
+		"to":                toPhone,
+		"type":              "reaction",
+		"reaction":          map[string]string{"message_id": messageID, "emoji": emoji},
+	})
+}
+
+// SendTypingIndicator shows the contact that a reply is being written, for up to 25 seconds or until
+// the reply arrives. Meta also marks the given message as read.
+func (c *Client) SendTypingIndicator(ctx context.Context, acc Account, messageID string) error {
+	payload := map[string]any{
+		"messaging_product": "whatsapp",
+		"status":            "read",
+		"message_id":        messageID,
+		"typing_indicator":  map[string]string{"type": "text"},
+	}
+	endpoint := fmt.Sprintf("%s/%s/%s/messages", c.baseURL, acc.Version(), acc.PhoneNumberID)
+	_, err := c.doRequest(ctx, http.MethodPost, endpoint, payload, acc)
+	return err
 }
 
 func (c *Client) SendTemplate(ctx context.Context, acc Account, toPhone, name, language string, components []map[string]any) (string, error) {

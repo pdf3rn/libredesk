@@ -26,6 +26,9 @@ DROP TYPE IF EXISTS "user_notification_type" CASCADE; CREATE TYPE "user_notifica
 DROP TYPE IF EXISTS "notification_channel" CASCADE; CREATE TYPE "notification_channel" AS ENUM ('in_app', 'email', 'push');
 DROP TYPE IF EXISTS "conversation_status_category" CASCADE; CREATE TYPE "conversation_status_category" AS ENUM ('open', 'waiting', 'resolved');
 DROP TYPE IF EXISTS "ai_knowledge_type" CASCADE; CREATE TYPE "ai_knowledge_type" AS ENUM ('snippet');
+DROP TYPE IF EXISTS "marketing_consent" CASCADE; CREATE TYPE "marketing_consent" AS ENUM ('unknown', 'granted', 'revoked');
+DROP TYPE IF EXISTS "campaign_status" CASCADE; CREATE TYPE "campaign_status" AS ENUM ('draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled');
+DROP TYPE IF EXISTS "campaign_recipient_status" CASCADE; CREATE TYPE "campaign_recipient_status" AS ENUM ('pending', 'sending', 'queued', 'skipped', 'failed');
 DROP TYPE IF EXISTS "webhook_event" CASCADE; CREATE TYPE webhook_event AS ENUM (
 	'conversation.created',
 	'conversation.status_changed',
@@ -204,6 +207,9 @@ CREATE TABLE users (
 	api_key TEXT NULL,
 	api_secret TEXT NULL,
 	api_key_last_used_at TIMESTAMPTZ NULL,
+	-- Whether the contact accepts marketing messages (campaigns). See contact_consent_events.
+	marketing_consent marketing_consent DEFAULT 'unknown' NOT NULL,
+	marketing_consent_at TIMESTAMPTZ NULL,
     CONSTRAINT constraint_users_on_country CHECK (LENGTH(country) <= 140),
     CONSTRAINT constraint_users_on_phone_number CHECK (LENGTH(phone_number) <= 20),
 	CONSTRAINT constraint_users_on_phone_number_country_code CHECK (LENGTH(phone_number_country_code) <= 10),
@@ -365,7 +371,9 @@ CREATE TABLE conversation_messages (
     send_attempts INT NOT NULL DEFAULT 0,
     next_send_at TIMESTAMPTZ NULL,
     -- Until when an instance holds this pending message for sending.
-    send_locked_until TIMESTAMPTZ NULL
+    send_locked_until TIMESTAMPTZ NULL,
+    -- When an agent scheduled the reply to go out. The queue leaves it alone until then.
+    scheduled_at TIMESTAMPTZ NULL
 );
 CREATE INDEX index_trgm_conversation_messages_on_text_content ON conversation_messages USING GIN (text_content gin_trgm_ops);
 CREATE INDEX index_conversation_messages_on_conversation_id ON conversation_messages (conversation_id);
@@ -374,6 +382,52 @@ CREATE INDEX index_conversation_messages_on_source_id ON conversation_messages (
 CREATE INDEX index_conversation_messages_on_status ON conversation_messages (status);
 CREATE INDEX index_conversation_messages_on_conversation_id_and_created_at ON conversation_messages (conversation_id, created_at);
 CREATE INDEX index_conversation_messages_on_sender_id_and_created_at ON conversation_messages (sender_id, created_at);
+CREATE INDEX index_conversation_messages_on_scheduled_at ON conversation_messages (scheduled_at) WHERE status = 'pending' AND scheduled_at IS NOT NULL;
+
+-- One reaction per person per message: the contact's from WhatsApp and the business's, sent by an agent.
+DROP TABLE IF EXISTS message_reactions CASCADE;
+CREATE TABLE message_reactions (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    message_id BIGINT NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    emoji TEXT NOT NULL,
+    CONSTRAINT constraint_message_reactions_on_emoji CHECK (length(emoji) BETWEEN 1 AND 32),
+    CONSTRAINT constraint_message_reactions_unique UNIQUE (message_id, user_id)
+);
+
+-- Responses to API requests sent with an Idempotency-Key header, kept for a day so a retry gets the first answer.
+DROP TABLE IF EXISTS api_idempotency_keys CASCADE;
+CREATE TABLE api_idempotency_keys (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    -- NULL while the first request is still running.
+    status_code INT NULL,
+    content_type TEXT NULL,
+    response BYTEA NULL,
+    CONSTRAINT constraint_api_idempotency_keys_on_key CHECK (length(idempotency_key) BETWEEN 1 AND 255),
+    CONSTRAINT constraint_api_idempotency_keys_unique UNIQUE (user_id, idempotency_key)
+);
+CREATE INDEX index_api_idempotency_keys_on_created_at ON api_idempotency_keys (created_at);
+
+-- What Meta reported it charges for each outgoing WhatsApp message, from the pricing block of its status webhooks.
+DROP TABLE IF EXISTS whatsapp_message_pricing CASCADE;
+CREATE TABLE whatsapp_message_pricing (
+    message_id BIGINT PRIMARY KEY REFERENCES conversation_messages(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    inbox_id INT NOT NULL REFERENCES inboxes(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    category TEXT NOT NULL,
+    pricing_model TEXT NOT NULL DEFAULT '',
+    pricing_type TEXT NOT NULL DEFAULT '',
+    billable BOOLEAN NOT NULL DEFAULT false,
+    CONSTRAINT constraint_whatsapp_message_pricing_on_category CHECK (length(category) BETWEEN 1 AND 64)
+);
+CREATE INDEX index_whatsapp_message_pricing_on_created_at ON whatsapp_message_pricing (created_at, inbox_id);
 
 DROP TABLE IF EXISTS automation_rules CASCADE;
 CREATE TABLE automation_rules (
@@ -1006,6 +1060,92 @@ CREATE TABLE contact_channel_identities (
 CREATE UNIQUE INDEX index_unique_contact_channel_identities_on_channel_identifier ON contact_channel_identities (channel, identifier);
 CREATE INDEX index_contact_channel_identities_on_contact_id ON contact_channel_identities (contact_id);
 
+-- History of a contact's marketing consent: who changed it, when and how.
+DROP TABLE IF EXISTS contact_consent_events CASCADE;
+CREATE TABLE contact_consent_events (
+	id BIGSERIAL PRIMARY KEY,
+	created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	contact_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	status marketing_consent NOT NULL,
+	-- agent, import, keyword or api.
+	source TEXT NOT NULL,
+	actor_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL ON UPDATE CASCADE,
+	note TEXT DEFAULT '' NOT NULL,
+	CONSTRAINT constraint_contact_consent_events_on_source CHECK (length(source) <= 50),
+	CONSTRAINT constraint_contact_consent_events_on_note CHECK (length(note) <= 1000)
+);
+CREATE INDEX index_contact_consent_events_on_contact_id ON contact_consent_events (contact_id, created_at DESC);
+
+-- Tags on contacts, for segments and campaigns. Conversations have their own tags.
+DROP TABLE IF EXISTS contact_tags CASCADE;
+CREATE TABLE contact_tags (
+	contact_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	tag_id INT NOT NULL REFERENCES tags(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	PRIMARY KEY (contact_id, tag_id)
+);
+CREATE INDEX index_contact_tags_on_tag_id ON contact_tags (tag_id, contact_id);
+
+-- Saved groups of contacts, defined by rules (tags, channel, consent, attributes...).
+DROP TABLE IF EXISTS contact_segments CASCADE;
+CREATE TABLE contact_segments (
+	id SERIAL PRIMARY KEY,
+	created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	"name" TEXT NOT NULL UNIQUE,
+	description TEXT DEFAULT '' NOT NULL,
+	rules JSONB DEFAULT '{}'::jsonb NOT NULL,
+	CONSTRAINT constraint_contact_segments_on_name CHECK (length("name") <= 140),
+	CONSTRAINT constraint_contact_segments_on_description CHECK (length(description) <= 1000)
+);
+
+-- WhatsApp campaigns: one approved template sent to the contacts of a segment, at a set pace.
+DROP TABLE IF EXISTS campaigns CASCADE;
+CREATE TABLE campaigns (
+	id SERIAL PRIMARY KEY,
+	created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	"name" TEXT NOT NULL,
+	inbox_id INT NOT NULL REFERENCES inboxes(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	segment_id INT NULL REFERENCES contact_segments(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+	template_id INT NULL REFERENCES whatsapp_templates(id) ON DELETE SET NULL ON UPDATE CASCADE,
+	template_params JSONB DEFAULT '{}'::jsonb NOT NULL,
+	status campaign_status DEFAULT 'draft' NOT NULL,
+	consent_mode TEXT DEFAULT 'granted' NOT NULL,
+	rate_per_minute INT DEFAULT 60 NOT NULL,
+	scheduled_at TIMESTAMPTZ NULL,
+	started_at TIMESTAMPTZ NULL,
+	finished_at TIMESTAMPTZ NULL,
+	next_send_at TIMESTAMPTZ NULL,
+	audience_ready BOOLEAN DEFAULT FALSE NOT NULL,
+	created_by BIGINT NULL REFERENCES users(id) ON DELETE SET NULL ON UPDATE CASCADE,
+	last_error TEXT DEFAULT '' NOT NULL,
+	CONSTRAINT constraint_campaigns_on_name CHECK (length("name") <= 140),
+	CONSTRAINT constraint_campaigns_on_consent_mode CHECK (consent_mode IN ('granted', 'not_revoked')),
+	CONSTRAINT constraint_campaigns_on_rate CHECK (rate_per_minute BETWEEN 1 AND 600),
+	CONSTRAINT constraint_campaigns_on_last_error CHECK (length(last_error) <= 1000)
+);
+CREATE INDEX index_campaigns_on_status ON campaigns (status);
+
+DROP TABLE IF EXISTS campaign_recipients CASCADE;
+CREATE TABLE campaign_recipients (
+	id BIGSERIAL PRIMARY KEY,
+	created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+	campaign_id INT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	contact_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	wa_id TEXT DEFAULT '' NOT NULL,
+	status campaign_recipient_status DEFAULT 'pending' NOT NULL,
+	conversation_id BIGINT NULL REFERENCES conversations(id) ON DELETE SET NULL ON UPDATE CASCADE,
+	message_id BIGINT NULL REFERENCES conversation_messages(id) ON DELETE SET NULL ON UPDATE CASCADE,
+	reason TEXT DEFAULT '' NOT NULL,
+	sent_at TIMESTAMPTZ NULL,
+	CONSTRAINT constraint_campaign_recipients_on_reason CHECK (length(reason) <= 1000),
+	UNIQUE (campaign_id, contact_id)
+);
+CREATE INDEX index_campaign_recipients_on_status ON campaign_recipients (campaign_id, status, id);
+CREATE INDEX index_campaign_recipients_on_message_id ON campaign_recipients (message_id);
+
 DROP TABLE IF EXISTS activity_logs CASCADE;
 CREATE TABLE activity_logs (
 	id BIGSERIAL PRIMARY KEY,
@@ -1197,6 +1337,11 @@ VALUES
 	('app.show_conversation_subject', 'true'::jsonb),
 	('app.block_assign_away_reassigning', 'false'::jsonb),
 	('ai_agent.faq_learning_enabled', 'false'::jsonb),
+	('marketing.opt_out_keywords', '["STOP", "BAJA", "UNSUBSCRIBE", "CANCELAR"]'::jsonb),
+	('marketing.opt_in_keywords', '["START", "ALTA", "SUBSCRIBE"]'::jsonb),
+	('marketing.opt_out_reply', '""'::jsonb),
+	('marketing.opt_in_reply', '""'::jsonb),
+	('whatsapp.rates', '{"currency": "USD", "marketing": 0, "utility": 0, "authentication": 0, "service": 0}'::jsonb),
     ('notification.email.username', '"admin@yourcompany.com"'::jsonb),
     ('notification.email.host', '""'::jsonb),
     ('notification.email.port', '587'::jsonb),
@@ -1243,7 +1388,7 @@ VALUES
 	(
 		'Admin',
 		'Role for users who have complete access to everything.',
-		'{webhooks:manage,context_links:manage,activity_logs:manage,custom_attributes:manage,contacts:read_all,contacts:read,contacts:write,contacts:block,contacts:delete,contacts:export,contact_notes:read,contact_notes:write,contact_notes:delete,conversations:write,ai:manage,help_center:manage,general_settings:manage,notification_settings:manage,oidc:manage,conversations:read_all,conversations:read_unassigned,conversations:read_assigned,conversations:read_team_inbox,conversations:read_team_all,conversations:read,conversations:update_user_assignee,conversations:update_team_assignee,conversations:update_priority,conversations:update_status,conversations:update_tags,messages:read,messages:write,messages:write_private,view:manage,shared_views:manage,status:manage,tags:manage,macros:manage,users:manage,teams:manage,automations:manage,inboxes:manage,roles:manage,reports:manage,templates:manage,business_hours:manage,sla:manage}'
+		'{webhooks:manage,context_links:manage,activity_logs:manage,custom_attributes:manage,contacts:read_all,contacts:read,contacts:write,contacts:block,contacts:delete,contacts:export,contacts:import,campaigns:manage,contact_notes:read,contact_notes:write,contact_notes:delete,conversations:write,ai:manage,help_center:manage,general_settings:manage,notification_settings:manage,oidc:manage,conversations:read_all,conversations:read_unassigned,conversations:read_assigned,conversations:read_team_inbox,conversations:read_team_all,conversations:read,conversations:update_user_assignee,conversations:update_team_assignee,conversations:update_priority,conversations:update_status,conversations:update_tags,messages:read,messages:write,messages:write_private,view:manage,shared_views:manage,status:manage,tags:manage,macros:manage,users:manage,teams:manage,automations:manage,inboxes:manage,roles:manage,reports:manage,templates:manage,business_hours:manage,sla:manage}'
 	);
 
 

@@ -117,6 +117,11 @@ type WebhookMessage struct {
 		From string `json:"from"`
 		ID   string `json:"id"`
 	} `json:"context,omitempty"`
+
+	Reaction *struct {
+		MessageID string `json:"message_id"`
+		Emoji     string `json:"emoji"`
+	} `json:"reaction,omitempty"`
 }
 
 type WebhookMedia struct {
@@ -135,7 +140,15 @@ type WebhookStatus struct {
 	RecipientID  string         `json:"recipient_id"`
 	Errors       []WebhookError `json:"errors,omitempty"`
 	Conversation any            `json:"conversation,omitempty"`
-	Pricing      any            `json:"pricing,omitempty"`
+	Pricing      *Pricing       `json:"pricing,omitempty"`
+}
+
+// Pricing is what Meta says it charges for a message, sent with its status updates.
+type Pricing struct {
+	Billable     bool   `json:"billable"`
+	PricingModel string `json:"pricing_model"`
+	Category     string `json:"category"`
+	Type         string `json:"type"`
 }
 
 type WebhookError struct {
@@ -234,6 +247,11 @@ func (p *WebhookPayload) ExtractMessages() []ParsedMessage {
 						lines = append(lines, strings.TrimSpace(strings.TrimSuffix(c.Name.FormattedName+" "+phone, " ")))
 					}
 					pm.Text = strings.Join(lines, "\n")
+				case "reaction":
+					if m.Reaction != nil {
+						pm.ReactionMessageID = m.Reaction.MessageID
+						pm.ReactionEmoji = m.Reaction.Emoji
+					}
 				case "system":
 					if m.System != nil {
 						pm.SystemType = m.System.Type
@@ -260,6 +278,10 @@ func (p *WebhookPayload) ExtractStatuses() []ParsedStatus {
 					MessageID: s.ID,
 					Status:    s.Status,
 					Timestamp: parseUnixSeconds(s.Timestamp),
+				}
+				if s.Pricing != nil && s.Pricing.Category != "" {
+					pr := *s.Pricing
+					ps.Pricing = &pr
 				}
 				if len(s.Errors) > 0 {
 					err := s.Errors[0]

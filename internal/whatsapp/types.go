@@ -102,6 +102,12 @@ type TemplateEdit struct {
 	Components      []TemplateComponent `json:"components"`
 }
 
+// PhoneNumber is a WhatsApp business phone number as Meta shows it.
+type PhoneNumber struct {
+	DisplayPhoneNumber string `json:"display_phone_number"`
+	VerifiedName       string `json:"verified_name"`
+}
+
 type phoneNumberListResponse struct {
 	Data []struct {
 		ID string `json:"id"`
@@ -139,6 +145,9 @@ type ParsedMessage struct {
 	ContextID     string
 	SystemType    string
 	SystemNewWAID string
+	// A reaction's target message and emoji. An empty emoji removes the contact's reaction.
+	ReactionMessageID string
+	ReactionEmoji     string
 }
 
 type ParsedStatus struct {
@@ -147,6 +156,8 @@ type ParsedStatus struct {
 	Status    string
 	Timestamp time.Time
 	UserMsg   string
+	// Pricing is set when Meta sent the message's category and whether it is billed.
+	Pricing *Pricing
 }
 
 type ParsedTemplateStatus struct {
