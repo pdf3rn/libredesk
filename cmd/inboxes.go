@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/abhinavxd/libredesk/internal/aifallback"
 	"github.com/abhinavxd/libredesk/internal/envelope"
 	"github.com/abhinavxd/libredesk/internal/httputil"
 	"github.com/abhinavxd/libredesk/internal/inbox"
@@ -910,4 +911,44 @@ func trimEmailConfig(cfg *imodels.Config) {
 		cfg.OAuth.ClientID = strings.TrimSpace(cfg.OAuth.ClientID)
 		cfg.OAuth.TenantID = strings.TrimSpace(cfg.OAuth.TenantID)
 	}
+}
+
+// handleGetInboxAIFallback returns the inbox's setting for handing unanswered conversations to an AI assistant.
+func handleGetInboxAIFallback(r *fastglue.Request) error {
+	app := r.Context.(*App)
+	id, err := strconv.Atoi(r.RequestCtx.UserValue("id").(string))
+	if err != nil || id <= 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.Ts("globals.messages.invalid", "name", "`id`"), nil, envelope.InputError)
+	}
+	if _, err := app.inbox.GetDBRecord(id); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	config, err := app.aiFallback.Get(id)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	return r.SendEnvelope(config)
+}
+
+// handleUpdateInboxAIFallback saves the inbox's setting for handing unanswered conversations to an AI assistant.
+func handleUpdateInboxAIFallback(r *fastglue.Request) error {
+	var (
+		app    = r.Context.(*App)
+		config aifallback.Config
+	)
+	id, err := strconv.Atoi(r.RequestCtx.UserValue("id").(string))
+	if err != nil || id <= 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.Ts("globals.messages.invalid", "name", "`id`"), nil, envelope.InputError)
+	}
+	if err := r.Decode(&config, "json"); err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("errors.parsingRequest"), nil, envelope.InputError)
+	}
+	if _, err := app.inbox.GetDBRecord(id); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	saved, err := app.aiFallback.Save(id, config)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	return r.SendEnvelope(saved)
 }

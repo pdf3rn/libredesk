@@ -17,6 +17,7 @@ import (
 	activitylog "github.com/abhinavxd/libredesk/internal/activity_log"
 	"github.com/abhinavxd/libredesk/internal/ai"
 	"github.com/abhinavxd/libredesk/internal/aiagent"
+	"github.com/abhinavxd/libredesk/internal/aifallback"
 	"github.com/abhinavxd/libredesk/internal/antivirus"
 	"github.com/abhinavxd/libredesk/internal/audience"
 	auth_ "github.com/abhinavxd/libredesk/internal/auth"
@@ -761,6 +762,24 @@ func initAutoAssigner(teamManager *team.Manager, userManager *user.Manager, conv
 		log.Fatalf("error initializing auto assigner: %v", err)
 	}
 	return e
+}
+
+// aiFallbackInterval is how often conversations nobody answers are checked for an AI assistant.
+const aiFallbackInterval = time.Minute
+
+// initAIFallback initializes the handover of unanswered conversations to AI assistants.
+func initAIFallback(db *sqlx.DB, i18n *i18n.I18n, conversationManager *conversation.Manager, userManager *user.Manager) *aifallback.Manager {
+	m, err := aifallback.New(aifallback.Opts{
+		DB:       db,
+		Assigner: conversationManager,
+		Users:    userManager,
+		Lo:       initLogger("ai-fallback"),
+		I18n:     i18n,
+	})
+	if err != nil {
+		log.Fatalf("error initializing ai fallback: %v", err)
+	}
+	return m
 }
 
 // initNotifier initializes the notifier service with available providers.

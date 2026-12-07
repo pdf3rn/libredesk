@@ -433,6 +433,8 @@ const getWhatsAppCosts = (params) => http.get('/api/v1/reports/whatsapp-costs', 
 const getWhatsAppRates = () => http.get('/api/v1/reports/whatsapp-costs/rates')
 const updateWhatsAppRates = (data) => http.put('/api/v1/reports/whatsapp-costs/rates', data)
 const getWhatsAppChatLink = (inboxId) => http.get(`/api/v1/inboxes/${inboxId}/whatsapp/chat-link`)
+const getInboxAIFallback = (inboxId) => http.get(`/api/v1/inboxes/${inboxId}/ai-fallback`)
+const updateInboxAIFallback = (inboxId, data) => http.put(`/api/v1/inboxes/${inboxId}/ai-fallback`, data)
 
 // Contact marketing: consent, tags, import and segments.
 const getContactMarketing = (id) => http.get(`/api/v1/contacts/${id}/marketing`)
@@ -788,6 +790,8 @@ export default {
   getWhatsAppRates,
   updateWhatsAppRates,
   getWhatsAppChatLink,
+  getInboxAIFallback,
+  updateInboxAIFallback,
   getContactMarketing,
   setContactConsent,
   setContactTags,
