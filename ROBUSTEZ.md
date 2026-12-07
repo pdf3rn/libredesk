@@ -761,3 +761,37 @@ Un mensaje en una conversación sin agente no avisaba a nadie, y el primer mensa
   - La matriz de Ana muestra los nuevos valores por defecto.
   - El botón de prueba avisa primero de que el dispositivo no está suscrito. Tras activarlo, muestra el error real de cada dispositivo.
 - Hallazgo de la prueba: si el servidor sale a internet por un proxy (`HTTPS_PROXY`) con una IP privada, la protección SSRF bloquea la conexión al proxy y ningún push sale. El botón lo muestra ("ssrf: connection to reserved address … is blocked").
+
+## Asistente de IA cuando nadie responde
+
+Antes, un asistente de IA solo contestaba si se le asignaba la conversación a mano o con una regla. Ahora cada buzón puede pasarle las conversaciones en las que el cliente lleva un tiempo esperando sin respuesta (Administración → Buzones → editar el buzón → "Asistente de IA si nadie responde").
+
+- **Opciones:**
+  - asistente que se queda la conversación (tiene que estar activo);
+  - minutos de espera, de 1 a 1440, contados desde el primer mensaje del cliente sin responder (`waiting_since`);
+  - cuándo: siempre, fuera del horario de atención (el del equipo de la conversación o, si no tiene, el general) o cuando no hay agentes conectados (del equipo, si la conversación tiene equipo);
+  - qué conversaciones: solo las que no tienen agente, o también las asignadas a un agente que no ha contestado.
+- **Funcionamiento:** un proceso revisa cada minuto (uno solo en todo el clúster) las conversaciones abiertas que cumplen la configuración y las asigna al asistente como "Sistema". El asistente contesta al último mensaje del cliente, igual que cuando se le asigna a mano.
+- **Una vez por conversación:** la conversación queda marcada (`conversations.ai_fallback_at`). Si el asistente la devuelve a una persona, no se le vuelve a pasar. Si la asignación falla, se quita la marca y se reintenta en la siguiente revisión.
+- **Sin barrido del pasado:** al activarlo solo cuentan las esperas que vencen después de activarlo; las conversaciones que ya esperaban no se tocan.
+- Fuera de horario sin horario configurado se considera abierto, así que ese modo no actúa.
+- No cambia los SLA ni los informes: la asignación es una más y queda en la actividad de la conversación.
+- La migración `v2.10.0-rc.3.14` añade la tabla `inbox_ai_fallbacks` y la columna `ai_fallback_at`.
+
+### Verificación
+
+- Tests:
+  - horario de atención: dentro, antes y después, día no laborable, festivo, turno que pasa la medianoche, zona horaria, siempre abierto, zona horaria inválida;
+  - traspaso tras la espera y no antes;
+  - conversaciones asignadas a un agente que no contesta;
+  - sin barrido del pasado, configuración desactivada, asistente desactivado;
+  - fuera de horario, sin horario configurado, sin agentes conectados;
+  - reintento si la asignación falla;
+  - validación al guardar;
+  - migración repetible e igual a `schema.sql`;
+  - tarjeta de configuración: carga, guardado, error del servidor, sin asistentes.
+- Prueba real con la base E2E (buzón API "Tienda online", asistente "Bot de pedidos" con su webhook, 1 minuto, siempre, solo sin agente):
+  - Activarlo sin asistente muestra "Elige un asistente de IA activo.".
+  - Un cliente escribe "Hola, ¿tenéis la talla M?". A los 91 segundos aparece "Sistema asignó la conversación a Bot de pedidos" y el bot responde.
+  - Las 4 conversaciones que ya esperaban antes de activarlo siguen sin asignar.
+  - El cliente pide hablar con una persona y el bot la devuelve. Dos minutos después sigue sin asignar: no vuelve al bot.

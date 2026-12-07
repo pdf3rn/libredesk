@@ -20,6 +20,7 @@ import (
 	activitylog "github.com/abhinavxd/libredesk/internal/activity_log"
 	"github.com/abhinavxd/libredesk/internal/ai"
 	"github.com/abhinavxd/libredesk/internal/aiagent"
+	"github.com/abhinavxd/libredesk/internal/aifallback"
 	auth_ "github.com/abhinavxd/libredesk/internal/auth"
 	"github.com/abhinavxd/libredesk/internal/authz"
 	amodels "github.com/abhinavxd/libredesk/internal/automation/models"
@@ -136,6 +137,7 @@ type App struct {
 	view               *view.Manager
 	ai                 *ai.Manager
 	aiAgent            *aiagent.Manager
+	aiFallback         *aifallback.Manager
 	helpcenter         *helpcenter.Manager
 	search             *search.Manager
 	activityLog        *activitylog.Manager
@@ -302,6 +304,7 @@ func main() {
 		aiAgent                     = initAIAgent(db, i18n, ssrfControl, ai, conversation, inbox, media, settings, user, notifier, rdb)
 		helpCenter                  = initHelpCenter(db, i18n, ai)
 		autoassigner                = initAutoAssigner(team, user, conversation)
+		aiFallback                  = initAIFallback(db, i18n, conversation, user)
 		rateLimiter                 = initRateLimit(rdb, ko.String("app.server.client_ip_header"))
 	)
 
@@ -346,6 +349,7 @@ func main() {
 		go notificationEmailQueue.Run(ctx)
 	}
 	node.singleton(ctx, "autoassigner", func(ctx context.Context) { autoassigner.Run(ctx, autoAssignInterval) })
+	node.singleton(ctx, "ai_fallback", func(ctx context.Context) { aiFallback.Run(ctx, aiFallbackInterval) })
 	node.singleton(ctx, "unsnoozer", func(ctx context.Context) { conversation.RunUnsnoozer(ctx, unsnoozeInterval) })
 	node.singleton(ctx, "continuity", conversation.RunContinuity)
 	node.singleton(ctx, "sla", func(ctx context.Context) { sla.Run(ctx, slaEvaluationInterval) })
@@ -403,6 +407,7 @@ func main() {
 		macro:            initMacro(db, i18n),
 		ai:               ai,
 		aiAgent:          aiAgent,
+		aiFallback:       aiFallback,
 		helpcenter:       helpCenter,
 		importer:         initImporter(i18n),
 		webhook:          webhook,

@@ -239,6 +239,8 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/api/v1/inboxes/{id}", perm(handleGetInbox, "inboxes:manage"))
 	g.GET("/api/v1/inboxes/{id}/api-credentials", perm(handleGetAPIInboxCredentials, "inboxes:manage"))
 	g.GET("/api/v1/inboxes/{id}/whatsapp/chat-link", perm(handleGetWhatsAppChatLink, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/{id}/ai-fallback", perm(handleGetInboxAIFallback, "inboxes:manage"))
+	g.PUT("/api/v1/inboxes/{id}/ai-fallback", perm(handleUpdateInboxAIFallback, "inboxes:manage"))
 	g.POST("/api/v1/inboxes", perm(handleCreateInbox, "inboxes:manage"))
 	g.PUT("/api/v1/inboxes/{id}/toggle", perm(handleToggleInbox, "inboxes:manage"))
 	g.PUT("/api/v1/inboxes/{id}", perm(handleUpdateInbox, "inboxes:manage"))

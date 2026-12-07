@@ -320,6 +320,8 @@ CREATE TABLE conversations (
 
 	"subject" TEXT NULL,
 	waiting_since TIMESTAMPTZ NULL,
+	-- When an AI assistant took the conversation because nobody answered in time (inbox_ai_fallbacks).
+	ai_fallback_at TIMESTAMPTZ NULL,
 	last_message_at TIMESTAMPTZ NULL,
 	last_message TEXT NULL,
 	last_message_sender message_sender_type NULL,
@@ -945,6 +947,24 @@ CREATE TABLE ai_assistants (
 	CONSTRAINT constraint_ai_assistants_on_tone CHECK (tone IN ('friendly', 'professional', 'neutral', 'casual')),
 	CONSTRAINT constraint_ai_assistants_on_response_length CHECK (response_length IN ('concise', 'balanced', 'detailed')),
 	CONSTRAINT constraint_ai_assistants_on_max_turns CHECK (max_turns > 0 AND max_turns <= 20)
+);
+
+DROP TABLE IF EXISTS inbox_ai_fallbacks CASCADE;
+-- Hands a conversation nobody answers within after_minutes to an AI assistant, once per conversation.
+CREATE TABLE inbox_ai_fallbacks (
+	inbox_id INT PRIMARY KEY REFERENCES inboxes(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	enabled BOOLEAN NOT NULL DEFAULT false,
+	-- Conversations whose wait ran out before this are left alone, so turning it on does not sweep the backlog.
+	enabled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	assistant_id INT NULL REFERENCES ai_assistants(id) ON DELETE SET NULL,
+	after_minutes INT NOT NULL DEFAULT 10,
+	active_when TEXT NOT NULL DEFAULT 'always',
+	scope TEXT NOT NULL DEFAULT 'unassigned',
+	CONSTRAINT constraint_inbox_ai_fallbacks_on_after_minutes CHECK (after_minutes BETWEEN 1 AND 1440),
+	CONSTRAINT constraint_inbox_ai_fallbacks_on_active_when CHECK (active_when IN ('always', 'outside_business_hours', 'no_agents_online')),
+	CONSTRAINT constraint_inbox_ai_fallbacks_on_scope CHECK (scope IN ('unassigned', 'unanswered'))
 );
 CREATE INDEX index_ai_assistants_on_user_id ON ai_assistants(user_id);
 
