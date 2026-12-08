@@ -16,6 +16,7 @@ import (
 	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/envelope"
 	"github.com/abhinavxd/libredesk/internal/testutil"
+	umodels "github.com/abhinavxd/libredesk/internal/user/models"
 	"github.com/volatiletech/null/v9"
 	"github.com/zerodha/logf"
 )
@@ -225,5 +226,39 @@ func TestApplyBotActionRejectsUnknownActions(t *testing.T) {
 	err = m.applyBotAction(cmodels.Conversation{}, models.Assistant{}, models.BotAction{Reply: strings.Repeat("x", maxBotReply+1)})
 	if e, ok := err.(envelope.Error); !ok || e.ErrorType != envelope.InputError {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestChannelIdentityComesFromTheConversationChannel(t *testing.T) {
+	ids := []umodels.ChannelIdentity{
+		{Channel: "whatsapp", Identifier: "34600000001"},
+		{Channel: "telegram", Identifier: "555"},
+		{Channel: "api", Identifier: "8:web-marta"},
+		{Channel: "api", Identifier: "9:other-system"},
+	}
+	tests := []struct {
+		channel string
+		inbox   int
+		ids     []umodels.ChannelIdentity
+		want    string
+	}{
+		{"whatsapp", 1, ids, "whatsapp:34600000001"},
+		{"telegram", 1, ids, "telegram:555"},
+		{"api", 8, ids, "api:web-marta"},
+		{"api", 9, ids, "api:other-system"},
+		{"api", 10, ids, ""},
+		{"livechat", 1, ids, ""},
+		{"email", 1, ids, ""},
+		{"whatsapp", 1, append(ids, umodels.ChannelIdentity{Channel: "whatsapp", Identifier: "34600000002"}), ""},
+		{"whatsapp", 1, nil, ""},
+	}
+	for _, tt := range tests {
+		got := ""
+		if id := channelIdentity(tt.channel, tt.inbox, tt.ids); id != nil {
+			got = id.Channel + ":" + id.Identifier
+		}
+		if got != tt.want {
+			t.Errorf("%s inbox %d: got %q, want %q", tt.channel, tt.inbox, got, tt.want)
+		}
 	}
 }

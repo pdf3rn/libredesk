@@ -21,6 +21,8 @@ import (
 	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/crypto"
 	"github.com/abhinavxd/libredesk/internal/envelope"
+	"github.com/abhinavxd/libredesk/internal/inbox/channel/apichannel"
+	umodels "github.com/abhinavxd/libredesk/internal/user/models"
 	"github.com/abhinavxd/libredesk/internal/version"
 	"github.com/jmoiron/sqlx"
 )
@@ -72,6 +74,16 @@ type botContact struct {
 	PhoneNumber      string          `json:"phone_number"`
 	ExternalUserID   string          `json:"external_user_id"`
 	CustomAttributes json.RawMessage `json:"custom_attributes,omitempty"`
+	// ChannelIdentity is who the channel says wrote: the WhatsApp number, the Telegram chat, the
+	// Messenger or Instagram sender, or the API channel identifier. It comes from the channel, not from
+	// what the contact or an agent typed, so a bot can rely on it to identify the customer. Null when
+	// the conversation's channel has none or the contact has more than one there.
+	ChannelIdentity *botChannelIdentity `json:"channel_identity"`
+}
+
+type botChannelIdentity struct {
+	Channel    string `json:"channel"`
+	Identifier string `json:"identifier"`
 }
 
 type botMessage struct {
@@ -219,6 +231,14 @@ func (m *Manager) botPayload(conv cmodels.Conversation, assistant models.Assista
 		Message:  m.botMessage(*inbound, conv.ContactID),
 		Messages: []botMessage{},
 	}
+	if m.user != nil {
+		ids, err := m.user.GetChannelIdentities(conv.ContactID)
+		if err != nil {
+			m.lo.Error("error fetching channel identities for bot payload", "conversation_uuid", conv.UUID, "error", err)
+		} else {
+			p.Contact.ChannelIdentity = channelIdentity(conv.InboxChannel, conv.InboxID, ids)
+		}
+	}
 	start := max(len(msgs)-botHistoryMessages, 0)
 	for _, msg := range msgs[start:] {
 		if msg.Private || msg.Type == cmodels.MessageActivity {
@@ -227,6 +247,34 @@ func (m *Manager) botPayload(conv cmodels.Conversation, assistant models.Assista
 		p.Messages = append(p.Messages, m.botMessage(msg, conv.ContactID))
 	}
 	return p
+}
+
+// channelIdentity picks the contact's identity on the conversation's channel. API channel identifiers
+// are namespaced by inbox, so only this inbox's count and its prefix is removed. More than one
+// candidate gives none: a bot must not have to guess who wrote.
+func channelIdentity(channel string, inboxID int, ids []umodels.ChannelIdentity) *botChannelIdentity {
+	var found []string
+	prefix := apichannel.IdentityPrefix(inboxID)
+	for _, id := range ids {
+		if id.Channel != channel {
+			continue
+		}
+		identifier := id.Identifier
+		if channel == apichannel.ChannelAPI {
+			rest, ok := strings.CutPrefix(identifier, prefix)
+			if !ok {
+				continue
+			}
+			identifier = rest
+		}
+		if identifier != "" {
+			found = append(found, identifier)
+		}
+	}
+	if len(found) != 1 {
+		return nil
+	}
+	return &botChannelIdentity{Channel: channel, Identifier: found[0]}
 }
 
 func (m *Manager) botMessage(msg cmodels.Message, contactID int) botMessage {
