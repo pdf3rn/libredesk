@@ -46,9 +46,22 @@ const BEFORE_DARK = {
   'sidebar-ring': '152 45% 33%'
 }
 
+// The original green brand.json, kept here so the theme it gives stays pinned whatever brand
+// this build uses.
+const GREEN_BRAND = {
+  color: {
+    primary: 'hsl(152 39% 30%)',
+    primary_dark: 'hsl(152 58% 54%)',
+    ring: 'hsl(151 41% 45%)',
+    ring_dark: 'hsl(152 45% 33%)',
+    dark_neutrals: 'tinted'
+  },
+  font: loadBrand().font
+}
+
 describe('brand-theme', () => {
-  it('reproduces the previous theme with the default brand.json', () => {
-    const theme = brandTheme(loadBrand())
+  it('reproduces the previous theme with the original green brand', () => {
+    const theme = brandTheme(GREEN_BRAND)
     expect(theme.light).toEqual(BEFORE_LIGHT)
     expect(theme.dark).toEqual(BEFORE_DARK)
     expect(theme.themeColor).toBe('hsl(152 39% 30%)')
@@ -158,7 +171,7 @@ describe('brandVitePlugin', () => {
     const html = plugin.transformIndexHtml(
       '<meta name="theme-color" content="%BRAND_THEME_COLOR%" />\n<!-- brand:font-preload -->\n<link href="/fonts.css?v=%BRAND_FONTS_VERSION%">'
     )
-    expect(html).toContain('content="hsl(152 39% 30%)"')
+    expect(html).toContain(`content="${brandTheme(loadBrand()).themeColor}"`)
     expect(html).toContain('href="/static/public/static/fonts/Geist-Variable.woff2"')
     expect(html).toMatch(/fonts\.css\?v=[0-9a-f]{8}"/)
     expect(html).not.toMatch(/%BRAND|brand:/)
