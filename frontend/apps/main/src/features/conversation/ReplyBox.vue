@@ -583,6 +583,15 @@ const processSend = async (
     }
   }
 
+  // X Chat replies are text only.
+  if (!isPrivate && conversationStore.current.inbox_channel === 'x' && mediaFiles.value.length) {
+    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+      variant: 'destructive',
+      description: t('conversation.x.error.textOnly')
+    })
+    return
+  }
+
   const isCommentReply = !isPrivate && !!commentPost.value
   const privateCommentReply = isCommentReply && commentReplyPrivately.value
   if (isCommentReply) {

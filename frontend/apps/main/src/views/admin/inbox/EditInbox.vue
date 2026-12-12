@@ -57,6 +57,12 @@
         :isLoading="isLoading"
         v-else-if="inbox.channel === 'messenger' || inbox.channel === 'instagram'"
       />
+      <XInboxForm
+        :initial-values="inbox"
+        :submitForm="submitForm"
+        :isLoading="isLoading"
+        v-else-if="inbox.channel === 'x'"
+      />
       <WhatsAppChatLink v-if="inbox.channel === 'whatsapp' && inbox.id" :inbox-id="inbox.id" class="mt-6" />
       <InboxAIFallback v-if="inbox.id" :inbox-id="inbox.id" class="mt-6" />
     </div>
@@ -74,6 +80,7 @@ import InboxAIFallback from '@/features/admin/inbox/InboxAIFallback.vue'
 import TelegramInboxForm from '@/features/admin/inbox/TelegramInboxForm.vue'
 import ApiInboxForm from '@/features/admin/inbox/ApiInboxForm.vue'
 import MetaInboxForm from '@/features/admin/inbox/MetaInboxForm.vue'
+import XInboxForm from '@/features/admin/inbox/XInboxForm.vue'
 import { CustomBreadcrumb } from '@shared-ui/components/ui/breadcrumb/index.js'
 import CopyButton from '@/components/button/CopyButton.vue'
 import LoadingOverlay from '@main/components/layout/LoadingOverlay.vue'
@@ -205,6 +212,20 @@ const submitForm = (values) => {
     }
     // Emptying a masked secret makes the backend keep the stored one.
     for (const field of ['access_token', 'app_secret']) {
+      if (payload.config[field]?.includes('•')) payload.config[field] = ''
+    }
+  } else if (inbox.value.channel === 'x') {
+    // Only the app credentials are edited here; the setup steps keep the rest.
+    payload = {
+      name: values.name,
+      channel: inbox.value.channel,
+      enabled: values.enabled,
+      csat_enabled: false,
+      prompt_tags_on_reply: values.prompt_tags_on_reply,
+      reopen_window_hours: values.reopen_window_hours,
+      config: { ...values.config }
+    }
+    for (const field of ['client_secret', 'bearer_token']) {
       if (payload.config[field]?.includes('•')) payload.config[field] = ''
     }
   }

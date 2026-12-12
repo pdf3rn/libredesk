@@ -22,23 +22,26 @@ RUN pnpm build:main && pnpm build:widget && pnpm build:widget-loader
 
 FROM golang:1.27-alpine AS backend
 WORKDIR /src
-ENV GOTOOLCHAIN=auto CGO_ENABLED=0
-RUN apk add --no-cache git
+# cgo for the X channel: X Chat encryption runs in the Chat XDK, a Rust library linked in.
+ENV GOTOOLCHAIN=auto CGO_ENABLED=1
+RUN apk add --no-cache git build-base llvm
 COPY go.mod go.sum ./
 RUN go mod download
 RUN go install github.com/knadh/stuffbin/...@latest
 COPY . .
 COPY --from=frontend /src/frontend/dist ./frontend/dist
 COPY --from=frontend /src/static/widget.min.js ./static/widget.min.js
+# The SDK copy is prepared outside the module cache and the source tree (see the script).
+RUN ./scripts/xchat-sdk.sh /opt/xchat
 ARG LIBREDESK_VERSION=v2.10.0-rc.3.13
-RUN go build \
+RUN GOWORK=/opt/xchat/go.work go build -tags "xchat musl" \
       -ldflags="-s -w -X 'main.buildString=${LIBREDESK_VERSION}' -X 'main.versionString=${LIBREDESK_VERSION}' -X 'github.com/abhinavxd/libredesk/internal/version.Version=${LIBREDESK_VERSION}'" \
       -o libredesk ./cmd/ \
  && stuffbin -a stuff -in libredesk -out libredesk \
       frontend/dist i18n schema.sql static/email-templates static/public static/widget.min.js:static/widget.js
 
 FROM alpine:3.21
-RUN apk --no-cache add ca-certificates tzdata
+RUN apk --no-cache add ca-certificates tzdata libgcc
 WORKDIR /libredesk
 COPY --from=backend /src/libredesk .
 COPY config.sample.toml config.toml

@@ -98,6 +98,18 @@
           <p class="text-sm font-medium text-foreground">{{ $t('admin.inbox.instagram.title') }}</p>
           <p class="ui-description">{{ $t('admin.inbox.help.instagram') }}</p>
         </div>
+        <div class="space-y-1">
+          <p class="text-sm font-medium text-foreground">{{ $t('admin.inbox.x.title') }}</p>
+          <p class="ui-description">{{ $t('admin.inbox.help.x') }}</p>
+          <a
+            href="https://docs.x.com/x-api/chat/introduction"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="link-style text-sm"
+          >
+            {{ $t('globals.terms.learnMore') }}
+          </a>
+        </div>
       </div>
     </template>
   </AdminSplitLayout>

@@ -64,6 +64,14 @@
           :isNewForm="true"
         />
       </div>
+      <div v-else-if="selectedChannel === 'x'">
+        <XInboxForm
+          :initial-values="{}"
+          :submitForm="submitXForm"
+          :isLoading="isLoading"
+          :isNewForm="true"
+        />
+      </div>
       <div v-else-if="selectedChannel === 'whatsapp'">
         <WhatsAppInboxForm
           :initial-values="{}"
@@ -91,7 +99,9 @@ import WhatsAppInboxForm from '@/features/admin/inbox/WhatsAppInboxForm.vue'
 import MetaInboxForm from '@/features/admin/inbox/MetaInboxForm.vue'
 import TelegramInboxForm from '@/features/admin/inbox/TelegramInboxForm.vue'
 import ApiInboxForm from '@/features/admin/inbox/ApiInboxForm.vue'
+import XInboxForm from '@/features/admin/inbox/XInboxForm.vue'
 import TelegramIcon from '@main/components/icons/TelegramIcon.vue'
+import XIcon from '@main/components/icons/XIcon.vue'
 import api from '@/api'
 import { EMITTER_EVENTS } from '@/constants/emitterEvents.js'
 import { useEmitter } from '@/composables/useEmitter'
@@ -170,6 +180,12 @@ const channels = [
     subTitle: t('admin.inbox.help.instagram'),
     onClick: () => selectChannel('instagram'),
     icon: Instagram
+  },
+  {
+    title: t('admin.inbox.x.title'),
+    subTitle: t('admin.inbox.help.x'),
+    onClick: () => selectChannel('x'),
+    icon: XIcon
   }
 ]
 
@@ -269,6 +285,22 @@ const submitMetaForm = (values) => {
     {
       name: values.name,
       channel: selectedChannel.value,
+      enabled: values.enabled ?? true,
+      csat_enabled: false,
+      prompt_tags_on_reply: values.prompt_tags_on_reply ?? false,
+      reopen_window_hours: values.reopen_window_hours ?? 0,
+      config: values.config
+    },
+    true
+  )
+}
+
+// X inboxes open on their edit page, where the account is connected.
+const submitXForm = (values) => {
+  createInbox(
+    {
+      name: values.name,
+      channel: 'x',
       enabled: values.enabled ?? true,
       csat_enabled: false,
       prompt_tags_on_reply: values.prompt_tags_on_reply ?? false,

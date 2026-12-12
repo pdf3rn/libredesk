@@ -258,6 +258,15 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 		outbound.To = []string{chatID}
 	}
 
+	// X replies go to the X user id linked to the contact.
+	if inb.Channel() == inbox.ChannelX {
+		userID, err := m.userStore.GetChannelIdentity(message.MessageReceiverID, inbox.ChannelX)
+		if handleError(err, "error fetching x user id for contact") {
+			return
+		}
+		outbound.To = []string{userID}
+	}
+
 	// Messenger and Instagram replies go to the person's page-scoped id. In a conversation about
 	// comments they go under the author's latest comment, or privately to its author.
 	if inb.Channel() == inbox.ChannelMessenger || inb.Channel() == inbox.ChannelInstagram {
@@ -434,7 +443,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
 			m.lo.Error("could not render email content using template", "id", message.ID, "error", err)
 			return fmt.Errorf("could not render email content using template: %w", err)
 		}
-	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelTelegram, inbox.ChannelAPI, inbox.ChannelMessenger, inbox.ChannelInstagram:
+	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelTelegram, inbox.ChannelAPI, inbox.ChannelMessenger, inbox.ChannelInstagram, inbox.ChannelX:
 		m.RenderArticleReferences(message)
 		return nil
 	default:

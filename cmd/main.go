@@ -195,6 +195,7 @@ func main() {
 	// Load the config files into Koanf.
 	initConfig(ko)
 	initErrorTracking()
+	configureXSDK()
 
 	// Validate custom static directory if provided.
 	if dir := getCustomStaticDir(); dir != "" {

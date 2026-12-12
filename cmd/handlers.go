@@ -252,6 +252,12 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	// OAuth endpoints for email inboxes.
 	g.POST("/api/v1/inboxes/oauth/{provider}/authorize", perm(handleOAuthAuthorize, "inboxes:manage"))
 	g.GET("/api/v1/inboxes/oauth/{provider}/callback", perm(handleOAuthCallback, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/x/available", perm(handleXAvailability, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/x/callback", perm(handleXCallback, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/{id}/x/status", perm(handleXStatus, "inboxes:manage"))
+	g.POST("/api/v1/inboxes/{id}/x/authorize", perm(handleXAuthorize, "inboxes:manage"))
+	g.POST("/api/v1/inboxes/{id}/x/keys", perm(handleXKeys, "inboxes:manage"))
+	g.POST("/api/v1/inboxes/{id}/x/activate", perm(handleXActivate, "inboxes:manage"))
 
 	// Roles.
 	g.GET("/api/v1/roles", auth(handleGetRoles))
@@ -469,6 +475,10 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 
 	// Telegram (webhook mode).
 	g.POST("/webhooks/telegram/{inbox_id}", handleTelegramWebhook)
+
+	// X (X Chat through the Activity API).
+	g.GET("/webhooks/x/{inbox_id}", rateLimit(handleXWebhookCRC, "public"))
+	g.POST("/webhooks/x/{inbox_id}", handleXWebhookEvent)
 
 	// Facebook Messenger and Instagram.
 	g.GET("/webhooks/messenger/{inbox_id}", rateLimit(handleMetaWebhookVerify(metaChannel.ChannelMessenger), "public"))

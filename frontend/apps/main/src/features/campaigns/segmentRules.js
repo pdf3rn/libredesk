@@ -1,7 +1,7 @@
 // Segment rules as the API takes them: { match: 'all' | 'any', conditions: [...] }.
 // Each condition is { field, op, key?, value }.
 
-export const CHANNELS = ['whatsapp', 'email', 'phone', 'telegram', 'messenger', 'instagram', 'livechat', 'api']
+export const CHANNELS = ['whatsapp', 'email', 'phone', 'telegram', 'messenger', 'instagram', 'x', 'livechat', 'api']
 export const CONSENTS = ['granted', 'revoked', 'unknown']
 
 // FIELDS lists each field with its operators and the kind of value input it needs.

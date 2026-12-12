@@ -107,7 +107,8 @@ const CHANNEL_LABEL_KEYS = {
   email: 'globals.terms.email',
   livechat: 'globals.terms.liveChat',
   whatsapp: 'globals.terms.whatsapp',
-  telegram: 'globals.terms.telegram'
+  telegram: 'globals.terms.telegram',
+  x: 'admin.inbox.x.title'
 }
 
 const columns = [

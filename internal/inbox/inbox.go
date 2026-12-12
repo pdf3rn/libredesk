@@ -36,11 +36,19 @@ const (
 	ChannelAPI       = "api"
 	ChannelMessenger = "messenger"
 	ChannelInstagram = "instagram"
+	ChannelX         = "x"
 )
 
 // secretConfigFields are top-level config fields encrypted at rest (WhatsApp, Telegram, API,
-// Messenger and Instagram).
-var secretConfigFields = []string{"access_token", "app_secret", "webhook_verify_token", "bot_token", "webhook_secret", "inbound_token"}
+// Messenger, Instagram and X).
+var secretConfigFields = []string{"access_token", "app_secret", "webhook_verify_token", "bot_token", "webhook_secret", "inbound_token", "client_secret", "bearer_token", "refresh_token", "key_blob"}
+
+// XKeptFields keep their stored value when an X inbox update leaves them empty or masked: the
+// form edits only the app credentials, the connection steps fill in the rest.
+var XKeptFields = []string{
+	"client_secret", "bearer_token", "access_token", "refresh_token", "token_expires_at",
+	"user_id", "username", "key_blob", "key_version", "webhook_id", "subscription_id",
+}
 
 var (
 	// Embedded filesystem
@@ -524,6 +532,41 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
 			return imodels.Inbox{}, err
 		}
 		inbox.Config = merged
+	case ChannelX:
+		// Only the app credentials come from the form; the connection steps own the rest, and
+		// a form opened before a token refresh must not write the old values back.
+		var updateCfg map[string]any
+		if err := json.Unmarshal(inbox.Config, &updateCfg); err != nil {
+			return imodels.Inbox{}, envelope.NewError(envelope.InputError, m.i18n.T("globals.messages.badRequest"), nil)
+		}
+		appOnly := map[string]any{}
+		for _, k := range []string{"client_id", "client_secret", "bearer_token"} {
+			if v, ok := updateCfg[k]; ok {
+				appOnly[k] = v
+			}
+		}
+		var currentCfg map[string]any
+		if err := json.Unmarshal(current.Config, &currentCfg); err == nil {
+			if prev, _ := currentCfg["client_id"].(string); prev != "" && prev != appOnly["client_id"] {
+				// Another app: the account's tokens were issued to the previous one.
+				for _, k := range []string{"access_token", "refresh_token", "token_expires_at", "webhook_id", "subscription_id"} {
+					appOnly[k] = nil
+					delete(currentCfg, k)
+				}
+				if b, err := json.Marshal(currentCfg); err == nil {
+					current.Config = b
+				}
+			}
+		}
+		onlyApp, err := json.Marshal(appOnly)
+		if err != nil {
+			return imodels.Inbox{}, err
+		}
+		merged, err := m.mergeSecrets(current.Config, onlyApp, XKeptFields)
+		if err != nil {
+			return imodels.Inbox{}, err
+		}
+		inbox.Config = merged
 	case ChannelMessenger, ChannelInstagram:
 		merged, err := m.mergeSecrets(current.Config, inbox.Config, MetaSecretFields)
 		if err != nil {
@@ -784,6 +827,47 @@ func (m *Manager) UpdateConfig(id int, config json.RawMessage) error {
 		return fmt.Errorf("updating inbox config: %w", err)
 	}
 	return nil
+}
+
+// UpdateConfigLocked changes an inbox's config under a row lock: fn gets the current
+// decrypted config and returns the new one, or an error to change nothing. Concurrent callers,
+// on any node, run one after another and each sees the previous one's result.
+func (m *Manager) UpdateConfigLocked(id int, fn func(current json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	tx, err := m.db.Beginx()
+	if err != nil {
+		return nil, fmt.Errorf("starting inbox config update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var lockedID int
+	if err := tx.Stmtx(m.queries.LockInbox).Get(&lockedID, id); err != nil {
+		return nil, fmt.Errorf("locking inbox: %w", err)
+	}
+	var current imodels.Inbox
+	if err := tx.Stmtx(m.queries.GetInbox).Get(&current, id); err != nil {
+		return nil, fmt.Errorf("fetching inbox: %w", err)
+	}
+	cfg, err := m.decryptInboxConfig(current.Config)
+	if err != nil {
+		return nil, fmt.Errorf("decrypting inbox config: %w", err)
+	}
+	next, err := fn(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if next == nil {
+		return cfg, nil
+	}
+	encrypted, err := m.encryptInboxConfig(next)
+	if err != nil {
+		return nil, fmt.Errorf("encrypting inbox config: %w", err)
+	}
+	if _, err := tx.Stmtx(m.queries.UpdateConfig).Exec(id, encrypted); err != nil {
+		return nil, fmt.Errorf("updating inbox config: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("committing inbox config: %w", err)
+	}
+	return next, nil
 }
 
 // CloseLiveChatClients disconnects widget websocket clients and returns the number of inboxes closed.

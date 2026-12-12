@@ -40,6 +40,13 @@ jobs:
         # The race detector catches data races between the queue workers, dispatchers and handlers.
         run: make test GO_TEST_FLAGS=-race
 
+      - name: Run X channel tests with X Chat encryption
+        # The X channel's encryption needs cgo and a prepared copy of the Chat XDK.
+        run: |
+          command -v llvm-objcopy || sudo apt-get install -y llvm
+          ./scripts/xchat-sdk.sh "$HOME/xchat-sdk"
+          GOWORK="$HOME/xchat-sdk/go.work" CGO_ENABLED=1 go test -count=1 -tags xchat ./cmd/ ./internal/inbox/channel/xchat/...
+
   lint:
     runs-on: ubuntu-latest
     permissions:

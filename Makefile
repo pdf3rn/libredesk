@@ -92,6 +92,27 @@ build-backend: $(STUFFBIN)
 		-ldflags="-X 'main.buildString=${BUILDSTR}' -X 'main.versionString=${VERSION}' -X 'github.com/abhinavxd/libredesk/internal/version.Version=${VERSION}' -s -w" \
 		-o ${BIN} cmd/*.go
 
+# Directory where scripts/xchat-sdk.sh prepares the X Chat SDK.
+XCHAT_SDK_DIR ?= $(HOME)/.cache/libredesk-xchat
+# Extra build tags for build-xchat, e.g. `musl` on Alpine.
+XCHAT_TAGS ?=
+
+# Build the backend with the X channel (X Chat encryption needs cgo and the Chat XDK).
+.PHONY: build-backend-xchat
+build-backend-xchat: $(STUFFBIN)
+	@echo "→ Preparing the X Chat SDK..."
+	@./scripts/xchat-sdk.sh $(XCHAT_SDK_DIR) >/dev/null
+	@echo "→ Building backend with X Chat..."
+	@GOWORK=$(XCHAT_SDK_DIR)/go.work CGO_ENABLED=1 go build -tags "xchat $(XCHAT_TAGS)" \
+		-ldflags="-X 'main.buildString=${BUILDSTR}' -X 'main.versionString=${VERSION}' -X 'github.com/abhinavxd/libredesk/internal/version.Version=${VERSION}' -s -w" \
+		-o ${BIN} ./cmd/
+
+# Like build, with the X channel.
+.PHONY: build-xchat
+build-xchat: frontend-build build-backend-xchat
+	@$(MAKE) --no-print-directory stuff
+	@echo "→ Build with X Chat successful. Current version: $(VERSION)"
+
 # Rebuild favicon.ico, the PWA icons and the email logo from brand/icon.png and brand/logo.png.
 .PHONY: brand-icons
 brand-icons:

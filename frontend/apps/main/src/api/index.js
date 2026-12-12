@@ -466,6 +466,11 @@ const updateMarketingSettings = (data) => http.put('/api/v1/settings/marketing',
 const getLanguage = (lang) => http.get(`/api/v1/lang/${lang}`)
 const getAvailableLanguages = () => http.get('/api/v1/lang')
 const getAPIInboxCredentials = (id) => http.get(`/api/v1/inboxes/${id}/api-credentials`)
+const getXAvailability = () => http.get('/api/v1/inboxes/x/available')
+const getXStatus = (id) => http.get(`/api/v1/inboxes/${id}/x/status`)
+const authorizeX = (id) => http.post(`/api/v1/inboxes/${id}/x/authorize`)
+const setXKeys = (id, data) => http.post(`/api/v1/inboxes/${id}/x/keys`, data)
+const activateX = (id) => http.post(`/api/v1/inboxes/${id}/x/activate`)
 const createInbox = (data) =>
   http.post('/api/v1/inboxes', data, {
     headers: {
@@ -859,6 +864,11 @@ export default {
   setMessageReaction,
   createUser,
   createInbox,
+  getXAvailability,
+  getXStatus,
+  authorizeX,
+  setXKeys,
+  activateX,
   getAPIInboxCredentials,
   updateInbox,
   deleteInbox,
