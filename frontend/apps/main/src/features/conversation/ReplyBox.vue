@@ -119,6 +119,7 @@
           :canSendReply="canSendReply"
           :canSendPrivateNote="canSendPrivateNote"
           @generateReply="handleGenerateReply"
+          @quickReply="applyQuickReply"
           class="h-full flex-grow"
         />
       </DialogContent>
@@ -199,6 +200,7 @@
         :canSendReply="canSendReply"
         :canSendPrivateNote="canSendPrivateNote"
         @generateReply="handleGenerateReply"
+        @quickReply="applyQuickReply"
       />
     </div>
     <ScheduleReplyDialog :is-whats-app="conversationStore.current?.inbox_channel === WHATSAPP_CHANNEL" />
@@ -249,6 +251,7 @@ import MetaCommentReplyBar from '@/features/conversation/MetaCommentReplyBar.vue
 import ReplyWindowNotice from '@/features/conversation/ReplyWindowNotice.vue'
 import { metaCommentPost, metaCommentReplyProblem } from '@main/features/conversation/metaComment.js'
 import { tiktokSendableImage } from '@main/features/conversation/replyWindow.js'
+import { mergeAttachments, unfilledWarning } from '@main/features/conversation/quickReplies'
 import { UserTypeAgent } from '@/constants/user'
 import { permissions as perms } from '@main/constants/permissions.js'
 
@@ -822,21 +825,44 @@ const processSend = async (
 
 const processSendAndSetStatus = (status) => processSend(false, false, status)
 
+// A filled-in macro's files join the reply's; variables it left empty are pointed out.
+const takeRenderedMacro = (rendered) => {
+  if (rendered.attachments?.length)
+    setMediaFiles(mergeAttachments(mediaFiles.value, rendered.attachments))
+  const warning = unfilledWarning(rendered, t)
+  if (warning) emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { description: warning })
+}
+
+// A quick reply picked with "/" is already in the editor; its actions run when the reply is sent.
+const applyQuickReply = (rendered) => {
+  if (rendered.actions?.length)
+    conversationStore.setMacro({ id: rendered.id, actions: [...rendered.actions] }, MACRO_CONTEXT.REPLY)
+  takeRenderedMacro(rendered)
+}
+
+// The files the last macro picked from the command palette brought.
+let paletteMacroFileIDs = new Set()
+watch(currentConversationUUID, () => (paletteMacroFileIDs = new Set()))
+
 /**
- * Watches for changes in the conversation's macro id and update message content.
+ * A macro picked from the command palette replaces the message with its content; picking the
+ * same macro again applies it again.
  */
 watch(
-  () => conversationStore.getMacro('reply').id,
-  (newId) => {
+  () => [conversationStore.getMacro('reply').id, conversationStore.getMacro('reply').rendered_at],
+  ([newId, renderedAt]) => {
     // No macro set.
     if (!newId) return
 
-    // If macro has message content, set it in the editor.
-    if (conversationStore.getMacro('reply').message_content) {
-      htmlContent.value = conversationStore.getMacro('reply').message_content
-    }
-  },
-  { deep: true }
+    const macro = conversationStore.getMacro('reply')
+    if (macro.message_content) htmlContent.value = macro.message_content
+    if (!renderedAt) return
+    // The files of the macro it replaces leave with its text.
+    if (paletteMacroFileIDs.size)
+      setMediaFiles(mediaFiles.value.filter((f) => !paletteMacroFileIDs.has(f.id)))
+    paletteMacroFileIDs = new Set((macro.attachments || []).map((f) => f.id))
+    takeRenderedMacro(macro)
+  }
 )
 
 const pickSender = (value) => {

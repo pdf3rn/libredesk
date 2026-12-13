@@ -81,6 +81,20 @@
         </TooltipTrigger>
         <TooltipContent>{{ $t('actions.applyMacro') }}</TooltipContent>
       </Tooltip>
+      <Tooltip v-if="canSaveQuickReply">
+        <TooltipTrigger as-child>
+          <Toggle
+            :class="ICON_BUTTON_CLASS"
+            variant="outline"
+            :aria-label="$t('quickReply.saveAs')"
+            @click="emit('saveQuickReply')"
+            :pressed="false"
+          >
+            <BookmarkPlus class="h-4 w-4" />
+          </Toggle>
+        </TooltipTrigger>
+        <TooltipContent>{{ $t('quickReply.saveAs') }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="showWhatsAppTemplate">
         <TooltipTrigger as-child>
           <Toggle
@@ -176,7 +190,7 @@ import { onClickOutside } from '@vueuse/core'
 import { Button } from '@shared-ui/components/ui/button'
 import { Toggle } from '@shared-ui/components/ui/toggle'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@shared-ui/components/ui/tooltip'
-import { Paperclip, Smile, Zap, ChevronDownIcon, Sparkles, Loader2, Clock, ListChecks } from 'lucide-vue-next'
+import { Paperclip, Smile, Zap, ChevronDownIcon, Sparkles, Loader2, Clock, ListChecks, BookmarkPlus } from 'lucide-vue-next'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -203,7 +217,7 @@ const isEmojiPickerVisible = ref(false)
 const emojiPickerPointerOpened = ref(false)
 const emojiPickerRef = ref(null)
 const emojiTriggerRef = ref(null)
-const emit = defineEmits(['emojiSelect', 'generateReply'])
+const emit = defineEmits(['emojiSelect', 'generateReply', 'saveQuickReply'])
 
 const props = defineProps({
   isFullscreen: Boolean,
@@ -212,6 +226,8 @@ const props = defineProps({
   isSending: Boolean,
   isGenerating: Boolean,
   enableSend: Boolean,
+  // The message has text that can be kept as a quick reply.
+  canSaveQuickReply: Boolean,
   handleSend: Function,
   handleSendAndSetStatus: Function,
   showSendButton: {

@@ -1,5 +1,9 @@
 import * as z from 'zod'
 import { getTextFromHTML } from '@shared-ui/utils/string'
+import { SHORTCUT_PATTERN, normalizeShortcut } from '@main/features/conversation/quickReplies'
+
+// Longest category name; mirrors MaxCategoryLen in internal/macro.
+export const MAX_CATEGORY_LENGTH = 60
 
 const actionSchema = () => z.array(
   z.object({
@@ -16,6 +20,21 @@ export const createFormSchema = (t) => z.object({
   visible_when: z.array(z.enum(['replying', 'starting_conversation', 'adding_private_note'])),
   team_id: z.string().nullable().optional(),
   user_id: z.string().nullable().optional(),
+  shortcut: z
+    .string()
+    .optional()
+    .default('')
+    .refine((v) => !normalizeShortcut(v) || SHORTCUT_PATTERN.test(normalizeShortcut(v)), {
+      message: t('macro.invalidShortcut')
+    }),
+  category: z
+    .string()
+    .optional()
+    .default('')
+    .refine((v) => [...v.trim()].length <= MAX_CATEGORY_LENGTH, {
+      message: t('macro.categoryTooLong', { max: MAX_CATEGORY_LENGTH })
+    }),
+  inbox_ids: z.array(z.string()).optional().default([]),
 })
   .refine(
     (data) => {

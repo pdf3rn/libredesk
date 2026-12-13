@@ -22,6 +22,27 @@ export const createColumns = (t) => [
     }
   },
   {
+    accessorKey: 'shortcut',
+    meta: { compact: true },
+    header: function () {
+      return h('div', null, t('quickReply.shortcut'))
+    },
+    cell: function ({ row }) {
+      const shortcut = row.getValue('shortcut')
+      return h('div', { class: 'font-mono text-xs' }, shortcut ? `/${shortcut}` : '')
+    }
+  },
+  {
+    accessorKey: 'category',
+    meta: { compact: true },
+    header: function () {
+      return h('div', null, t('quickReply.category'))
+    },
+    cell: function ({ row }) {
+      return h('div', null, row.getValue('category'))
+    }
+  },
+  {
     accessorKey: 'visibility',
     meta: { compact: true },
     header: function () {

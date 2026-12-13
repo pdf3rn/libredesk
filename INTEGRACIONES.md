@@ -146,6 +146,8 @@ Clientes que se configuran con JSON, como Cursor:
 | `search_conversations` | Busca por número de referencia o email del contacto | `conversations:read` |
 | `search_messages` | Busca mensajes por texto | `messages:read` |
 | `get_conversation` | Estado, contacto y últimos mensajes de una conversación | `messages:read` |
+| `list_quick_replies` | Busca respuestas rápidas por atajo, nombre, categoría o texto | ninguno |
+| `render_quick_reply` | Devuelve el texto de una respuesta rápida con sus variables rellenas para una conversación; no envía nada | ninguno |
 | `send_reply` | Responde al contacto | `messages:write` |
 | `add_private_note` | Añade una nota privada | `messages:write_private` |
 | `send_whatsapp_message` | Envía un WhatsApp a un número o contacto | `messages:write` |

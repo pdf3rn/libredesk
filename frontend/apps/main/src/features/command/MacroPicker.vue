@@ -86,6 +86,7 @@ import { useConversationStore } from '@main/stores/conversation'
 import { useMacroStore } from '@main/stores/macro'
 import { useEmitter } from '@main/composables/useEmitter'
 import { EMITTER_EVENTS } from '@main/constants/emitterEvents'
+import { MACRO_CONTEXT } from '@main/constants/conversation'
 
 const ACTION_ICONS = {
   assign_user: User,
@@ -167,22 +168,28 @@ const actionLabel = (action) => {
   return `${t(ACTION_LABEL_KEYS[action.type])}: ${values.map((v) => actionValueLabel(action.type, v, t)).join(', ')}`
 }
 
+// The picked macro is filled in for the conversation (variables, a copy of its files) before it
+// replaces the message.
 const onSelect = async (event, macro) => {
   event.preventDefault()
-  let messageContent = ''
-  if (macro.has_message_content) {
-    try {
-      messageContent = await macroStore.fetchMacroContent(macro.id)
-    } catch (error) {
-      emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
-        variant: 'destructive',
-        description: handleHTTPError(error).message
-      })
-      return
-    }
+  const conversationUUID =
+    props.macroContext === MACRO_CONTEXT.REPLY ? conversationStore.current?.uuid || '' : ''
+  let rendered
+  try {
+    rendered = await macroStore.renderMacro(macro.id, conversationUUID)
+  } catch (error) {
+    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+      variant: 'destructive',
+      description: handleHTTPError(error).message
+    })
+    return
   }
   const plainMacro = JSON.parse(JSON.stringify(macro))
-  plainMacro.message_content = messageContent
+  plainMacro.message_content = rendered.content
+  plainMacro.attachments = rendered.attachments
+  plainMacro.missing = rendered.missing
+  plainMacro.unknown = rendered.unknown
+  plainMacro.rendered_at = Date.now()
   conversationStore.setMacro(plainMacro, props.macroContext)
   emit('applied')
 }

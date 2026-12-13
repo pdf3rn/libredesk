@@ -294,6 +294,7 @@ import { ref, watch, onUnmounted, nextTick, onMounted, computed } from 'vue'
 import ReplyBoxAttachmentPreview from '@/features/conversation/message/attachment/ReplyBoxAttachmentPreview.vue'
 import { useConversationStore } from '@/stores/conversation'
 import MacroActionsPreview from '@/features/conversation/MacroActionsPreview.vue'
+import { mergeAttachments, unfilledWarning } from '@main/features/conversation/quickReplies'
 import ReplyBoxMenuBar from '@/features/conversation/ReplyBoxMenuBar.vue'
 import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
 import { MACRO_CONTEXT } from '@main/constants/conversation'
@@ -550,13 +551,23 @@ const createConversation = form.handleSubmit(async (values) => {
   }
 })
 
+// A macro picked from the command palette replaces the message and brings its files.
+let macroFileIDs = new Set()
 watch(
-  () => conversationStore.getMacro(MACRO_CONTEXT.NEW_CONVERSATION).id,
+  () => [
+    conversationStore.getMacro(MACRO_CONTEXT.NEW_CONVERSATION).id,
+    conversationStore.getMacro(MACRO_CONTEXT.NEW_CONVERSATION).rendered_at
+  ],
   () => {
-    const content = conversationStore.getMacro(MACRO_CONTEXT.NEW_CONVERSATION).message_content
-    if (content) form.setFieldValue('content', content)
-  },
-  { deep: true }
+    const macro = conversationStore.getMacro(MACRO_CONTEXT.NEW_CONVERSATION)
+    if (macro.message_content) form.setFieldValue('content', macro.message_content)
+    if (!macro.rendered_at) return
+    const kept = mediaFiles.value.filter((f) => !macroFileIDs.has(f.id))
+    macroFileIDs = new Set((macro.attachments || []).map((f) => f.id))
+    setMediaFiles(mergeAttachments(kept, macro.attachments))
+    const warning = unfilledWarning(macro, t)
+    if (warning) emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { description: warning })
+  }
 )
 
 const hasDraftContent = (values) =>

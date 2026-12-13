@@ -46,6 +46,10 @@ const props = defineProps({
   getSuggestions: { type: Function, default: null },
   enableConversationReferences: { type: Boolean, default: false },
   getConversationSuggestions: { type: Function, default: null },
+  // "/" lists quick replies when getQuickReplies is set; onQuickReply(item, { editor, range }) fills one in.
+  enableQuickReplies: { type: Boolean, default: false },
+  getQuickReplies: { type: Function, default: null },
+  onQuickReply: { type: Function, default: null },
   enableInlineImages: { type: Boolean, default: false },
   linkedModel: { type: String, default: 'messages' }
 })
@@ -92,6 +96,9 @@ const { editor, extractMentions, focus } = useTextEditor({
   enableMentions: () => props.enableMentions,
   getConversationSuggestions: props.getConversationSuggestions,
   conversationReferencesEnabled: () => props.enableConversationReferences,
+  getQuickReplies: (query) => props.getQuickReplies?.(query) ?? [],
+  quickRepliesEnabled: () => props.enableQuickReplies && !!props.getQuickReplies,
+  onQuickReply: (item, ctx) => props.onQuickReply?.(item, ctx),
   onSend: () => {
     emit('send')
     stopTyping()

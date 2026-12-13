@@ -140,10 +140,17 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/api/v1/macros", auth(handleGetMacros))
 	g.GET("/api/v1/macros/compact", perm(handleGetMacrosCompact, "macros:manage"))
 	g.GET("/api/v1/macros/search", auth(handleSearchMacros))
+	g.GET("/api/v1/macros/mine", auth(handleGetMyMacros))
+	g.GET("/api/v1/macros/usage", perm(handleGetMacroUsage, "macros:manage"))
+	g.GET("/api/v1/macros/export", perm(handleExportMacros, "macros:manage"))
+	g.POST("/api/v1/macros/import", perm(handleImportMacros, "macros:manage"))
+	g.GET("/api/v1/macros/import/status", perm(handleGetMacroImportStatus, "macros:manage"))
 	g.GET("/api/v1/macros/{id}", auth(handleGetMacro))
-	g.POST("/api/v1/macros", perm(handleCreateMacro, "macros:manage"))
-	g.PUT("/api/v1/macros/{id}", perm(handleUpdateMacro, "macros:manage"))
-	g.DELETE("/api/v1/macros/{id}", perm(handleDeleteMacro, "macros:manage"))
+	g.POST("/api/v1/macros/{id}/render", auth(handleRenderMacro))
+	// Agents without macros:manage create, update and delete only their own personal macros.
+	g.POST("/api/v1/macros", auth(handleCreateMacro))
+	g.PUT("/api/v1/macros/{id}", auth(handleUpdateMacro))
+	g.DELETE("/api/v1/macros/{id}", auth(handleDeleteMacro))
 	g.POST("/api/v1/conversations/{uuid}/macros/{id}/apply", auth(handleApplyMacro))
 
 	// Agents.

@@ -87,7 +87,7 @@ func TestMCPDispatch(t *testing.T) {
 	for _, tool := range res.(map[string]any)["tools"].([]mcpTool) {
 		names = append(names, tool.Name)
 	}
-	if strings.Join(names, ",") != "list_inboxes,search_conversations,search_messages,get_conversation" {
+	if strings.Join(names, ",") != "list_inboxes,search_conversations,search_messages,get_conversation,list_quick_replies,render_quick_reply" {
 		t.Fatalf("a reader sees %v", names)
 	}
 	all := umodels.User{ID: 1, Permissions: []string{

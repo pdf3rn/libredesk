@@ -2,6 +2,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
@@ -131,6 +132,7 @@ type queries struct {
 	GetByModel                  *sqlx.Stmt `query:"get-model-media"`
 	GetUnlinkedMessageMedia     *sqlx.Stmt `query:"get-unlinked-message-media"`
 	GetUnlinkedHelpArticleMedia *sqlx.Stmt `query:"get-unlinked-help-article-media"`
+	GetUnlinkedMacroMedia       *sqlx.Stmt `query:"get-unlinked-macro-media"`
 	LinkHelpArticleMedia        *sqlx.Stmt `query:"link-help-article-media"`
 	UnlinkHelpArticleMedia      *sqlx.Stmt `query:"unlink-help-article-media"`
 	ContentIDExists             *sqlx.Stmt `query:"content-id-exists"`
@@ -382,6 +384,40 @@ func (m *Manager) LinkMessageMediaTx(tx *sqlx.Tx, messageID int, media []models.
 	return nil
 }
 
+// CopyForMessage stores a copy of an existing file as a new private upload of the given agent, ready
+// to be linked to a message. The copy is not scanned again: the original was scanned when uploaded.
+// The thumbnail of an image is copied too, when there is one.
+func (m *Manager) CopyForMessage(src models.Media, uploadedBy int) (models.Media, error) {
+	blob, err := m.store.GetBlob(src.UUID)
+	if err != nil {
+		m.lo.Error("error reading media to copy", "media_id", src.ID, "error", err)
+		return models.Media{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	newUUID := uuid.New().String()
+	if _, err := m.store.Put(newUUID, src.ContentType, bytes.NewReader(blob)); err != nil {
+		m.lo.Error("error storing media copy", "media_id", src.ID, "error", err)
+		return models.Media{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.errorUploadingFile"), nil)
+	}
+	if strings.HasPrefix(src.ContentType, "image/") {
+		if thumb, err := m.store.GetBlob(image.ThumbPrefix + src.UUID); err == nil {
+			if _, err := m.store.Put(image.ThumbPrefix+newUUID, src.ContentType, bytes.NewReader(thumb)); err != nil {
+				m.lo.Warn("error storing thumbnail copy", "media_id", src.ID, "error", err)
+			}
+		}
+	}
+	disposition := src.Disposition
+	if !disposition.Valid {
+		disposition = null.StringFrom(models.DispositionAttachment)
+	}
+	med, err := m.Insert(disposition, src.Filename, src.ContentType, "", null.String{}, newUUID, null.Int{}, src.Size, src.Meta, true, null.IntFrom(uploadedBy))
+	if err != nil {
+		m.store.Delete(newUUID)
+		m.store.Delete(image.ThumbPrefix + newUUID)
+		return models.Media{}, err
+	}
+	return med, nil
+}
+
 // GetByModel retrieves all media files attached to a specific model.
 func (m *Manager) GetByModel(modelID int, model string) ([]models.Media, error) {
 	var media = make([]models.Media, 0)
@@ -435,7 +471,7 @@ func (m *Manager) DeleteUnlinkedMedia(ctx context.Context) {
 
 // deleteUnlinked runs all unlinked-media sweeps.
 func (m *Manager) deleteUnlinked() {
-	for _, stmt := range []*sqlx.Stmt{m.queries.GetUnlinkedMessageMedia, m.queries.GetUnlinkedHelpArticleMedia} {
+	for _, stmt := range []*sqlx.Stmt{m.queries.GetUnlinkedMessageMedia, m.queries.GetUnlinkedHelpArticleMedia, m.queries.GetUnlinkedMacroMedia} {
 		if err := m.deleteUnlinkedRows(stmt); err != nil {
 			m.lo.Error("error deleting unlinked media", "error", err)
 		}

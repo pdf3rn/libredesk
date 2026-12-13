@@ -12,7 +12,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/envelope"
 	"github.com/abhinavxd/libredesk/internal/helpcenter"
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
-	macromodels "github.com/abhinavxd/libredesk/internal/macro/models"
+	"github.com/abhinavxd/libredesk/internal/macro"
 	smodels "github.com/abhinavxd/libredesk/internal/sla/models"
 	"github.com/abhinavxd/libredesk/internal/stringutil"
 	"github.com/abhinavxd/libredesk/internal/testutil"
@@ -412,22 +412,32 @@ func TestValidateMacro(t *testing.T) {
 		return b
 	}
 
+	userID := 7
 	tests := []struct {
 		name    string
-		macro   macromodels.Macro
+		macro   macro.Fields
 		wantErr bool
 	}{
-		{"valid", macromodels.Macro{Name: "Close", VisibleWhen: []string{"replying"}, Actions: actions(autoModels.RuleAction{Type: autoModels.ActionSetStatus, Value: []string{"Closed"}})}, false},
-		{"valid no actions", macromodels.Macro{Name: "Close", VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`[]`)}, false},
-		{"empty name", macromodels.Macro{VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`[]`)}, true},
-		{"nil visible when", macromodels.Macro{Name: "Close", Actions: json.RawMessage(`[]`)}, true},
-		{"empty visible when", macromodels.Macro{Name: "Close", VisibleWhen: []string{}, Actions: json.RawMessage(`[]`)}, true},
-		{"malformed actions json", macromodels.Macro{Name: "Close", VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`{`)}, true},
-		{"action with no value", macromodels.Macro{Name: "Close", VisibleWhen: []string{"replying"}, Actions: actions(autoModels.RuleAction{Type: autoModels.ActionSetStatus})}, true},
-		{"second action with no value", macromodels.Macro{Name: "Close", VisibleWhen: []string{"replying"}, Actions: actions(
+		{"valid", macro.Fields{Visibility: "all", Name: "Close", VisibleWhen: []string{"replying"}, Actions: actions(autoModels.RuleAction{Type: autoModels.ActionSetStatus, Value: []string{"Closed"}})}, false},
+		{"valid no actions", macro.Fields{Visibility: "all", Name: "Close", VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`[]`)}, false},
+		{"empty name", macro.Fields{Visibility: "all", VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`[]`)}, true},
+		{"nil visible when", macro.Fields{Visibility: "all", Name: "Close", Actions: json.RawMessage(`[]`)}, true},
+		{"empty visible when", macro.Fields{Visibility: "all", Name: "Close", VisibleWhen: []string{}, Actions: json.RawMessage(`[]`)}, true},
+		{"malformed actions json", macro.Fields{Visibility: "all", Name: "Close", VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`{`)}, true},
+		{"action with no value", macro.Fields{Visibility: "all", Name: "Close", VisibleWhen: []string{"replying"}, Actions: actions(autoModels.RuleAction{Type: autoModels.ActionSetStatus})}, true},
+		{"second action with no value", macro.Fields{Visibility: "all", Name: "Close", VisibleWhen: []string{"replying"}, Actions: actions(
 			autoModels.RuleAction{Type: autoModels.ActionSetStatus, Value: []string{"Closed"}},
 			autoModels.RuleAction{Type: autoModels.ActionAddTags, Value: []string{}},
 		)}, true},
+		{"team without team", macro.Fields{Name: "T", Visibility: "team", VisibleWhen: []string{"replying"}}, true},
+		{"personal without user", macro.Fields{Name: "P", Visibility: "user", VisibleWhen: []string{"replying"}}, true},
+		{"personal", macro.Fields{Name: "P", Visibility: "user", UserID: &userID, VisibleWhen: []string{"replying"}}, false},
+		{"unknown visibility", macro.Fields{Name: "P", Visibility: "everyone", VisibleWhen: []string{"replying"}}, true},
+		{"shortcut", macro.Fields{Name: "P", Visibility: "all", Shortcut: "/Envio_2", VisibleWhen: []string{"replying"}}, false},
+		{"shortcut with a space", macro.Fields{Name: "P", Visibility: "all", Shortcut: "en vio", VisibleWhen: []string{"replying"}}, true},
+		{"one letter shortcut", macro.Fields{Name: "P", Visibility: "all", Shortcut: "e", VisibleWhen: []string{"replying"}}, true},
+		{"long category", macro.Fields{Name: "P", Visibility: "all", Category: strings.Repeat("ñ", 61), VisibleWhen: []string{"replying"}}, true},
+		{"category of 60", macro.Fields{Name: "P", Visibility: "all", Category: strings.Repeat("ñ", 60), VisibleWhen: []string{"replying"}}, false},
 	}
 
 	for _, tc := range tests {

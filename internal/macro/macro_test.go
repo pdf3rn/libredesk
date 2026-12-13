@@ -25,7 +25,7 @@ func TestGetAllCompact(t *testing.T) {
 	mgr, _ := newTestManager(t)
 
 	withContent := mustCreate(t, mgr, "with content", "<p>hello</p>", "all", nil, nil, []string{"replying"})
-	withoutContent, err := mgr.Create("without content", "", nil, nil, "all", []string{"replying"}, json.RawMessage(`[{"type":"add_tags","value":["x"]}]`))
+	withoutContent, err := mgr.Create(Fields{Name: "without content", Visibility: "all", VisibleWhen: []string{"replying"}, Actions: json.RawMessage(`[{"type":"add_tags","value":["x"]}]`)})
 	if err != nil {
 		t.Fatalf("creating macro: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestGetAllCompact(t *testing.T) {
 		t.Fatalf("GetAll returned %d macros, want 2", len(full))
 	}
 
-	compact, err := mgr.GetAllCompact("", 1, 30)
+	compact, err := mgr.GetAllCompact("", 1, 30, 0)
 	if err != nil {
 		t.Fatalf("GetAllCompact: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestGetAllCompact(t *testing.T) {
 		}
 	}
 
-	filtered, err := mgr.GetAllCompact("without", 1, 30)
+	filtered, err := mgr.GetAllCompact("without", 1, 30, 0)
 	if err != nil {
 		t.Fatalf("GetAllCompact with query: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestGetAllCompact(t *testing.T) {
 		t.Fatalf("name filter returned %d macros, want the one named 'without content'", len(filtered))
 	}
 
-	paged, err := mgr.GetAllCompact("", 2, 1)
+	paged, err := mgr.GetAllCompact("", 2, 1, 0)
 	if err != nil {
 		t.Fatalf("GetAllCompact page 2: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestSearchCompact(t *testing.T) {
 	mustCreate(t, mgr, "other team", "<p>x</p>", "team", nil, &otherTeamID, []string{"replying"})
 	noteOnly := mustCreate(t, mgr, "note only", "<p>x</p>", "all", nil, nil, []string{"adding_private_note"})
 
-	visible, err := mgr.SearchCompact("", "", agentID, []int{teamID})
+	visible, err := mgr.SearchCompact("", "", agentID, []int{teamID}, 0)
 	if err != nil {
 		t.Fatalf("SearchCompact: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestSearchCompact(t *testing.T) {
 		}
 	}
 
-	replying, err := mgr.SearchCompact("", "replying", agentID, []int{teamID})
+	replying, err := mgr.SearchCompact("", "replying", agentID, []int{teamID}, 0)
 	if err != nil {
 		t.Fatalf("SearchCompact with view: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestSearchCompact(t *testing.T) {
 		t.Fatalf("got %d macros for the replying view, want 3", len(replying))
 	}
 
-	byName, err := mgr.SearchCompact("TEAM", "", agentID, []int{teamID})
+	byName, err := mgr.SearchCompact("TEAM", "", agentID, []int{teamID}, 0)
 	if err != nil {
 		t.Fatalf("SearchCompact with query: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestSearchCompact(t *testing.T) {
 		t.Fatalf("case-insensitive name search returned %d macros, want just 'my team'", len(byName))
 	}
 
-	noTeams, err := mgr.SearchCompact("", "", agentID, []int{})
+	noTeams, err := mgr.SearchCompact("", "", agentID, []int{}, 0)
 	if err != nil {
 		t.Fatalf("SearchCompact with no teams: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestSearchCompact(t *testing.T) {
 
 func mustCreate(t *testing.T, mgr *Manager, name, content, visibility string, userID, teamID *int, visibleWhen []string) models.Macro {
 	t.Helper()
-	m, err := mgr.Create(name, content, userID, teamID, visibility, visibleWhen, json.RawMessage(`[]`))
+	m, err := mgr.Create(Fields{Name: name, MessageContent: content, UserID: userID, TeamID: teamID, Visibility: visibility, VisibleWhen: visibleWhen, Actions: json.RawMessage(`[]`)})
 	if err != nil {
 		t.Fatalf("creating macro %q: %v", name, err)
 	}

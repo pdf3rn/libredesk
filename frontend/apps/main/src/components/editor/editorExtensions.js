@@ -19,6 +19,7 @@ import { TrailingNode } from './extensions/TrailingNode'
 import mentionSuggestion from './mentionSuggestion'
 import conversationReferenceSuggestion from './conversationReferenceSuggestion'
 import { ConversationReference } from './conversationReferenceExtension'
+import { QuickReplies } from './quickReplySuggestion'
 
 const lowlight = createLowlight(codeGrammars)
 
@@ -145,6 +146,7 @@ export function buildConversationExtensions({ getPlaceholder }) {
       suggestion: mentionSuggestion
     }),
     ConversationReference.configure({ suggestion: conversationReferenceSuggestion }),
+    QuickReplies,
     CustomTable.configure({ resizable: false }),
     TableRow,
     CustomTableCell,

@@ -112,3 +112,24 @@ describe('Macros Form Schema', () => {
         expect(() => schema.parse({})).toThrow()
     })
 })
+
+describe('Quick reply fields', () => {
+    test('shortcut is optional and may start with /', () => {
+        expect(() => schema.parse({ ...validForm, shortcut: '' })).not.toThrow()
+        expect(() => schema.parse({ ...validForm, shortcut: '/Envio_2' })).not.toThrow()
+    })
+
+    test('bad shortcuts are refused', () => {
+        expect(() => schema.parse({ ...validForm, shortcut: 'en vio' })).toThrow()
+        expect(() => schema.parse({ ...validForm, shortcut: 'e' })).toThrow()
+    })
+
+    test('category of at most 60 characters', () => {
+        expect(() => schema.parse({ ...validForm, category: 'ñ'.repeat(60) })).not.toThrow()
+        expect(() => schema.parse({ ...validForm, category: 'ñ'.repeat(61) })).toThrow()
+    })
+
+    test('inboxes are ids', () => {
+        expect(schema.parse({ ...validForm, inbox_ids: ['3'] }).inbox_ids).toEqual(['3'])
+    })
+})

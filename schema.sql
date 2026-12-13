@@ -478,9 +478,28 @@ CREATE TABLE macros (
    user_id BIGINT REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
    team_id BIGINT REFERENCES teams(id) ON DELETE CASCADE ON UPDATE CASCADE,
    usage_count INT DEFAULT 0 NOT NULL,
+   -- Typed after "/" in the reply box.
+   shortcut TEXT NULL,
+   category TEXT NOT NULL DEFAULT '',
+   -- Inboxes the macro is offered in; empty is all of them.
+   inbox_ids INT[] NOT NULL DEFAULT '{}',
    CONSTRAINT name_length CHECK (length(name) <= 140),
-   CONSTRAINT message_content_length CHECK (length(message_content) <= 100000)
+   CONSTRAINT message_content_length CHECK (length(message_content) <= 100000),
+   CONSTRAINT constraint_macros_on_shortcut CHECK (shortcut IS NULL OR shortcut ~ '^[a-z0-9_-]{2,25}$'),
+   CONSTRAINT constraint_macros_on_category CHECK (length(category) <= 60)
 );
+CREATE UNIQUE INDEX index_uniq_macros_on_shortcut ON macros (shortcut, visibility, COALESCE(user_id, 0), COALESCE(team_id, 0)) WHERE shortcut IS NOT NULL;
+
+DROP TABLE IF EXISTS macro_usages CASCADE;
+CREATE TABLE macro_usages (
+   id BIGSERIAL PRIMARY KEY,
+   created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+   macro_id INT NOT NULL REFERENCES macros(id) ON DELETE CASCADE ON UPDATE CASCADE,
+   user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL ON UPDATE CASCADE,
+   conversation_id BIGINT NULL REFERENCES conversations(id) ON DELETE SET NULL ON UPDATE CASCADE
+);
+CREATE INDEX index_macro_usages_on_macro_id_and_created_at ON macro_usages (macro_id, created_at);
+CREATE INDEX index_macro_usages_on_created_at ON macro_usages (created_at);
 
 DROP TABLE IF EXISTS conversation_participants CASCADE;
 CREATE TABLE conversation_participants (

@@ -72,6 +72,14 @@ WHERE model_type = 'help_articles'
   AND NOT EXISTS (SELECT 1 FROM help_articles ha WHERE POSITION(media.uuid::TEXT IN ha.content) > 0)
   AND updated_at < NOW() - INTERVAL '7 days';
 
+-- name: get-unlinked-macro-media
+-- Files uploaded for a quick reply that was never saved, was deleted, or no longer lists them.
+SELECT id, created_at, updated_at, "uuid", store, filename, content_type, content_id, model_id, model_type, disposition, "size", meta, private, uploaded_by
+FROM media
+WHERE model_type = 'macros'
+  AND (model_id IS NULL OR model_id = 0 OR NOT EXISTS (SELECT 1 FROM macros mc WHERE mc.id = media.model_id))
+  AND updated_at < NOW() - INTERVAL '1 day';
+
 -- name: link-help-article-media
 UPDATE media
 SET model_id = $1, updated_at = NOW()

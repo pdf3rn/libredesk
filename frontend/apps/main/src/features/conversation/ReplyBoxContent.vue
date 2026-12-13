@@ -172,6 +172,9 @@
         :enableInlineImages="conversationStore.current.inbox_channel === 'email'"
         :getSuggestions="getSuggestions"
         :getConversationSuggestions="getConversationSuggestions"
+        :enableQuickReplies="true"
+        :getQuickReplies="getQuickReplies"
+        :onQuickReply="onQuickReply"
         @aiGenerationChange="emit('aiGenerationChange', $event)"
         @send="handleSend"
         @mentionsChanged="handleMentionsChanged"
@@ -212,9 +215,12 @@
       :isGenerating="isGenerating"
       :showGenerateReply="messageType !== 'private_note'"
       :canSchedule="messageType !== 'private_note'"
+      :canSaveQuickReply="!!textContent.trim()"
       @emojiSelect="handleEmojiSelect"
       @generateReply="$emit('generateReply')"
+      @saveQuickReply="saveQuickReplyOpen = true"
     />
+    <SaveQuickReplyDialog v-model:open="saveQuickReplyOpen" :content="htmlContent" />
   </div>
 </template>
 
@@ -233,7 +239,9 @@ import { Maximize2, Minimize2, Minus, X } from 'lucide-vue-next'
 import Editor from '@main/components/editor/ConversationEditor.vue'
 import { hasInlineImage, hasPendingInlineUpload } from '@main/composables/useInlineImageUpload'
 import { useConversationStore } from '@main/stores/conversation'
-import { WHATSAPP_CHANNEL } from '@main/features/conversation/whatsappTemplate'
+import { WHATSAPP_CHANNEL, isWhatsAppWindowOpen } from '@main/features/conversation/whatsappTemplate'
+import { toQuickReplyItems } from '@main/features/conversation/quickReplies'
+import { handleHTTPError } from '@shared-ui/utils/http.js'
 import { useIsComposerCramped } from '@main/composables/useIsComposerCramped'
 import { Input } from '@shared-ui/components/ui/input'
 import { Button } from '@shared-ui/components/ui/button'
@@ -243,6 +251,7 @@ import { useEmitter } from '@main/composables/useEmitter'
 import ReplyBoxAttachmentPreview from '@/features/conversation/message/attachment/ReplyBoxAttachmentPreview.vue'
 import MacroActionsPreview from '@/features/conversation/MacroActionsPreview.vue'
 import ReplyBoxMenuBar from '@/features/conversation/ReplyBoxMenuBar.vue'
+import SaveQuickReplyDialog from '@/features/conversation/SaveQuickReplyDialog.vue'
 import ReplyExtrasChips from '@/features/conversation/messaging/ReplyExtrasChips.vue'
 import { useI18n } from 'vue-i18n'
 import { validateEmail } from '@shared-ui/utils/string'
@@ -314,6 +323,56 @@ const getConversationSuggestions = async (query) => {
   return messageType.value === messageTypeAtRequest ? suggestions : []
 }
 
+const saveQuickReplyOpen = ref(false)
+
+// "/" in the editor lists the quick replies of the conversation's inbox.
+const QUICK_REPLY_DEBOUNCE_MS = 150
+const debouncedSearchQuickReplies = useDebounceFn(
+  (query, opts) => macroStore.searchQuickReplies(query, opts),
+  QUICK_REPLY_DEBOUNCE_MS
+)
+
+const getQuickReplies = async (query) => {
+  const conversation = conversationStore.current
+  const isPrivateNote = messageType.value === 'private_note'
+  try {
+    const results = await debouncedSearchQuickReplies(query, {
+      view: isPrivateNote ? 'adding_private_note' : 'replying',
+      inboxId: conversation?.inbox_id
+    })
+    return toQuickReplyItems(results || [], {
+      channel: conversation?.inbox_channel,
+      isPrivateNote,
+      windowClosed:
+        conversation?.inbox_channel === WHATSAPP_CHANNEL && !isWhatsAppWindowOpen(conversation)
+    })
+  } catch {
+    return []
+  }
+}
+
+// Picking a quick reply replaces "/query" with its text, filled in for the conversation; its
+// files and actions go to the reply box.
+const onQuickReply = async (item, { editor, range }) => {
+  editor.chain().focus().deleteRange(range).run()
+  if (item.kind === 'whatsapp_template') {
+    emitter.emit(EMITTER_EVENTS.WHATSAPP_TEMPLATE_PICKER_OPEN)
+    return
+  }
+  const uuid = conversationStore.current?.uuid
+  try {
+    const rendered = await macroStore.renderMacro(item.id, uuid)
+    if (conversationStore.current?.uuid !== uuid) return
+    if (rendered.content) editor.chain().focus().insertContent(rendered.content).run()
+    emit('quickReply', rendered)
+  } catch (error) {
+    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+      variant: 'destructive',
+      description: handleHTTPError(error).message
+    })
+  }
+}
+
 // Handle mentions changed from editor
 const handleMentionsChanged = (newMentions) => {
   mentions.value = newMentions
@@ -371,7 +430,8 @@ const emit = defineEmits([
   'fileDelete',
   'filesDropped',
   'aiGenerationChange',
-  'generateReply'
+  'generateReply',
+  'quickReply'
 ])
 
 const conversationStore = useConversationStore()

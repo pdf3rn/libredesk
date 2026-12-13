@@ -242,6 +242,12 @@ const routes = [
             component: () =>
               import('@main/views/account/notifications/NotificationPreferences.vue'),
             meta: { titleKey: 'globals.terms.notification', titleCount: 2 }
+          },
+          {
+            path: 'quick-replies',
+            name: 'account-quick-replies',
+            component: () => import('@main/views/account/quick-replies/MyQuickReplies.vue'),
+            meta: { titleKey: 'quickReply.mine' }
           }
         ]
       },

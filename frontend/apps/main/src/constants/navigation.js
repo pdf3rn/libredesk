@@ -197,11 +197,10 @@ export const adminNavItems = [
     titleKey: 'globals.terms.productivity',
     children: [
       {
-        titleKey: 'globals.terms.macro',
+        titleKey: 'quickReply.adminNav',
         href: '/admin/conversations/macros',
         createRouteName: 'new-macro',
         permission: 'macros:manage',
-        isTitleKeyPlural: true,
         icon: 'Zap'
       },
       {
@@ -318,6 +317,11 @@ export const accountNavItems = [
     href: '/account/notifications',
     isTitleKeyPlural: true,
     icon: 'Bell'
+  },
+  {
+    titleKey: 'quickReply.mine',
+    href: '/account/quick-replies',
+    icon: 'Zap'
   }
 ]
 

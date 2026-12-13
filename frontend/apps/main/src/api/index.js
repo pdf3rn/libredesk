@@ -395,6 +395,22 @@ const updateMacro = (id, data) =>
     }
   })
 const deleteMacro = (id) => http.delete(`/api/v1/macros/${id}`)
+const getMyMacros = (params) => http.get('/api/v1/macros/mine', { params })
+const renderMacro = (id, data = {}) =>
+  http.post(`/api/v1/macros/${id}/render`, data, {
+    headers: {
+      'Content-Type': 'application/json'
+    }
+  })
+const getMacroUsage = (params) => http.get('/api/v1/macros/usage', { params })
+const exportMacros = () => http.get('/api/v1/macros/export', { responseType: 'blob' })
+const importMacros = (data) =>
+  http.post('/api/v1/macros/import', data, {
+    headers: {
+      'Content-Type': 'multipart/form-data'
+    }
+  })
+const getMacroImportStatus = () => http.get('/api/v1/macros/import/status')
 const applyMacro = (uuid, id, data) =>
   http.post(`/api/v1/conversations/${uuid}/macros/${id}/apply`, data, {
     headers: {
@@ -839,6 +855,12 @@ export default {
   createMacro,
   updateMacro,
   deleteMacro,
+  getMyMacros,
+  renderMacro,
+  getMacroUsage,
+  exportMacros,
+  importMacros,
+  getMacroImportStatus,
   applyMacro,
   updateCurrentUser,
   updateAssignee,

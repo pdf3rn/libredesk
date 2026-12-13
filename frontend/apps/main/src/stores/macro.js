@@ -96,6 +96,44 @@ export const useMacroStore = defineStore('macroStore', () => {
         return fetches[id]
     }
 
+    // Quick replies for the "/" list of the reply box, kept apart from the command palette's results.
+    let quickSeq = 0
+    const searchQuickReplies = async (query = '', { view = 'replying', inboxId = 0 } = {}) => {
+        const seq = ++quickSeq
+        const params = { view }
+        if (query.trim()) params.q = query.trim()
+        if (inboxId) params.inbox_id = inboxId
+        const response = await api.searchMacros(params)
+        // A later keystroke's answer wins.
+        if (seq !== quickSeq) return null
+        return (response?.data?.data || []).map(macro => ({
+            ...macro,
+            actions: (macro.actions || []).filter(action => {
+                const permission = actionPermissions[action.type]
+                return !permission || userStore.can(permission)
+            })
+        }))
+    }
+
+    // renderMacro fills a macro's variables for the conversation and copies its files for the
+    // reply; the server counts the use.
+    const renderMacro = async (id, conversationUUID = '') => {
+        const body = conversationUUID ? { conversation_uuid: conversationUUID } : {}
+        const response = await api.renderMacro(id, body)
+        const data = response?.data?.data || {}
+        return {
+            ...data,
+            content: data.content || '',
+            missing: data.missing || [],
+            unknown: data.unknown || [],
+            attachments: data.attachments || [],
+            actions: (data.actions || []).filter(action => {
+                const permission = actionPermissions[action.type]
+                return !permission || userStore.can(permission)
+            })
+        }
+    }
+
     const clearCache = () => {
         searchSeq++
         searchLoading.value = false
@@ -115,6 +153,8 @@ export const useMacroStore = defineStore('macroStore', () => {
         macroContents,
         currentView,
         searchMacros,
+        searchQuickReplies,
+        renderMacro,
         fetchMacroContent,
         clearCache,
         setCurrentView

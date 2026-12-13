@@ -13,6 +13,9 @@ import (
 	authzModels "github.com/abhinavxd/libredesk/internal/authz/models"
 	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/envelope"
+	"github.com/abhinavxd/libredesk/internal/macro"
+	macromodels "github.com/abhinavxd/libredesk/internal/macro/models"
+	"github.com/abhinavxd/libredesk/internal/stringutil"
 	umodels "github.com/abhinavxd/libredesk/internal/user/models"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
@@ -138,6 +141,28 @@ func mcpTools() []mcpTool {
 			Annotations: readOnly,
 			permission:  authzModels.PermMessagesRead,
 			run:         mcpGetConversation,
+		},
+		{
+			Name:        "list_quick_replies",
+			Title:       "List quick replies",
+			Description: "Finds the quick replies (saved answers) the key owner can use, by shortcut, name, category or text. Use render_quick_reply to get one's text for a conversation.",
+			InputSchema: mcpSchema(nil, map[string]any{
+				"query":    mcpString("Text to search for; a shortcut may start with /. Empty lists the most used."),
+				"inbox_id": mcpInt("Only quick replies offered in this inbox."),
+			}),
+			Annotations: readOnly,
+			run:         mcpListQuickReplies,
+		},
+		{
+			Name:        "render_quick_reply",
+			Title:       "Fill a quick reply",
+			Description: "Returns a quick reply's text with its variables ({{contact.first_name}} and the like) filled in for a conversation. Nothing is sent: pass the text to send_reply. Its files are listed by name; they are only sent from the agent's reply box.",
+			InputSchema: mcpSchema([]string{"id"}, map[string]any{
+				"id":   mcpInt("The quick reply ID, from list_quick_replies."),
+				"uuid": mcpString("The conversation UUID whose contact fills the variables. Optional."),
+			}),
+			Annotations: readOnly,
+			run:         mcpRenderQuickReply,
 		},
 		{
 			Name:        "send_reply",
@@ -607,3 +632,68 @@ func mcpTextToHTML(text, channel string) string {
 }
 
 var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")
+
+type mcpQuickReply struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Shortcut string `json:"shortcut,omitempty"`
+	Category string `json:"category,omitempty"`
+	Preview  string `json:"preview"`
+}
+
+func mcpListQuickReplies(app *App, user umodels.User, raw json.RawMessage) (any, error) {
+	var a struct {
+		Query   string `json:"query"`
+		InboxID int    `json:"inbox_id"`
+	}
+	if err := mcpArgs(app, raw, &a); err != nil {
+		return nil, err
+	}
+	found, err := app.macro.SearchCompact(a.Query, macromodels.VisibleWhenReplying, user.ID, user.Teams.IDs(), max(a.InboxID, 0))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcpQuickReply, 0, len(found))
+	for _, m := range found {
+		if !m.HasMessageContent {
+			continue
+		}
+		out = append(out, mcpQuickReply{ID: m.ID, Name: m.Name, Shortcut: m.Shortcut, Category: m.Category, Preview: m.Preview})
+	}
+	return out, nil
+}
+
+type mcpRenderedQuickReply struct {
+	ID      int      `json:"id"`
+	Name    string   `json:"name"`
+	Text    string   `json:"text"`
+	Missing []string `json:"missing_variables,omitempty"`
+	Unknown []string `json:"unknown_placeholders,omitempty"`
+	Files   []string `json:"files,omitempty"`
+}
+
+func mcpRenderQuickReply(app *App, user umodels.User, raw json.RawMessage) (any, error) {
+	var a struct {
+		ID   int    `json:"id"`
+		UUID string `json:"uuid"`
+	}
+	if err := mcpArgs(app, raw, &a); err != nil {
+		return nil, err
+	}
+	m, err := getVisibleMacro(app, a.ID, user, false)
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := macroVarData(app, user, strings.TrimSpace(a.UUID))
+	if err != nil {
+		return nil, err
+	}
+	rendered := macro.Render(m.MessageContent, data)
+	out := mcpRenderedQuickReply{ID: m.ID, Name: m.Name, Text: stringutil.HTML2Text(rendered.Content), Missing: rendered.Missing, Unknown: rendered.Unknown}
+	if files, err := app.media.GetByModel(m.ID, macromodels.MediaModel); err == nil {
+		for _, f := range files {
+			out.Files = append(out.Files, f.Filename)
+		}
+	}
+	return out, nil
+}
