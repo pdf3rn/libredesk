@@ -20,7 +20,7 @@ const (
 // others need an identity in that channel.
 var segmentChannels = map[string]bool{
 	"email": true, "phone": true, "whatsapp": true, "telegram": true,
-	"messenger": true, "instagram": true, "api": true, "livechat": true, "x": true,
+	"messenger": true, "instagram": true, "api": true, "livechat": true, "x": true, "tiktok": true,
 }
 
 var attributeKeyRe = regexp.MustCompile(`^[a-zA-Z0-9_\-]{1,100}$`)

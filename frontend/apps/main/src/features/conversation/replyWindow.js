@@ -1,4 +1,4 @@
-// Reply windows: WhatsApp and Meta only deliver a business reply for a while after the customer's
+// Reply windows: WhatsApp, Meta and TikTok only deliver a business reply for a while after the customer's
 // last message. The reply box counts the time left down so agents know how long they have.
 import { metaCommentPost } from './metaComment.js'
 
@@ -20,6 +20,8 @@ export const replyWindowLength = (conversation, inbox) => {
     case 'instagram':
       if (metaCommentPost(conversation)) return 0
       return inbox?.config?.human_agent_tag ? 7 * DAY : DAY
+    case 'tiktok':
+      return 2 * DAY
     default:
       return 0
   }
@@ -55,3 +57,14 @@ export const formatDuration = (ms) => {
 // formatWindowLength names the window: "24 h" or "7 d".
 export const formatWindowLength = (ms) =>
   ms % DAY === 0 && ms > DAY ? `${ms / DAY} d` : `${ms / HOUR} h`
+
+// TikTok takes JPEG or PNG images of up to 3 MB in a reply, nothing else.
+export const TIKTOK_MAX_IMAGE_BYTES = 3 * 1024 * 1024
+export const tiktokSendableImage = (file) => {
+  const type = (file?.content_type || '').split(';')[0].trim().toLowerCase()
+  return (
+    ['image/jpeg', 'image/jpg', 'image/png'].includes(type) &&
+    file.size > 0 &&
+    file.size <= TIKTOK_MAX_IMAGE_BYTES
+  )
+}

@@ -110,6 +110,18 @@
             {{ $t('globals.terms.learnMore') }}
           </a>
         </div>
+        <div class="space-y-1">
+          <p class="text-sm font-medium text-foreground">{{ $t('admin.inbox.tiktok.title') }}</p>
+          <p class="ui-description">{{ $t('admin.inbox.help.tiktok') }}</p>
+          <a
+            href="https://business-api.tiktok.com/portal/docs"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="link-style text-sm"
+          >
+            {{ $t('globals.terms.learnMore') }}
+          </a>
+        </div>
       </div>
     </template>
   </AdminSplitLayout>

@@ -471,6 +471,9 @@ const getXStatus = (id) => http.get(`/api/v1/inboxes/${id}/x/status`)
 const authorizeX = (id) => http.post(`/api/v1/inboxes/${id}/x/authorize`)
 const setXKeys = (id, data) => http.post(`/api/v1/inboxes/${id}/x/keys`, data)
 const activateX = (id) => http.post(`/api/v1/inboxes/${id}/x/activate`)
+const getTikTokInfo = () => http.get('/api/v1/inboxes/tiktok/info')
+const getTikTokStatus = (id) => http.get(`/api/v1/inboxes/${id}/tiktok/status`)
+const authorizeTikTok = (id) => http.post(`/api/v1/inboxes/${id}/tiktok/authorize`)
 const createInbox = (data) =>
   http.post('/api/v1/inboxes', data, {
     headers: {
@@ -869,6 +872,9 @@ export default {
   authorizeX,
   setXKeys,
   activateX,
+  getTikTokInfo,
+  getTikTokStatus,
+  authorizeTikTok,
   getAPIInboxCredentials,
   updateInbox,
   deleteInbox,

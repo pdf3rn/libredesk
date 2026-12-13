@@ -258,6 +258,10 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.POST("/api/v1/inboxes/{id}/x/authorize", perm(handleXAuthorize, "inboxes:manage"))
 	g.POST("/api/v1/inboxes/{id}/x/keys", perm(handleXKeys, "inboxes:manage"))
 	g.POST("/api/v1/inboxes/{id}/x/activate", perm(handleXActivate, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/tiktok/info", perm(handleTikTokInfo, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/tiktok/callback", perm(handleTikTokCallback, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/{id}/tiktok/status", perm(handleTikTokStatus, "inboxes:manage"))
+	g.POST("/api/v1/inboxes/{id}/tiktok/authorize", perm(handleTikTokAuthorize, "inboxes:manage"))
 
 	// Roles.
 	g.GET("/api/v1/roles", auth(handleGetRoles))
@@ -479,6 +483,9 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	// X (X Chat through the Activity API).
 	g.GET("/webhooks/x/{inbox_id}", rateLimit(handleXWebhookCRC, "public"))
 	g.POST("/webhooks/x/{inbox_id}", handleXWebhookEvent)
+
+	// TikTok webhook: one callback per developer app, routed to the account's inbox.
+	g.POST("/webhooks/tiktok", handleTikTokWebhook)
 
 	// Facebook Messenger and Instagram.
 	g.GET("/webhooks/messenger/{inbox_id}", rateLimit(handleMetaWebhookVerify(metaChannel.ChannelMessenger), "public"))

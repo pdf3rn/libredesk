@@ -22,6 +22,7 @@ const (
 	inboundKindMeta     = "meta"
 	inboundKindTelegram = "telegram"
 	inboundKindX        = "x"
+	inboundKindTikTok   = "tiktok"
 )
 
 // inboundJob is a webhook delivery that passed its signature check, stored until processed.
@@ -113,6 +114,10 @@ func processInboundJob(ctx context.Context, app *App, job inboundJob) error {
 		ctx, cancel := context.WithTimeout(ctx, xEventTimeout)
 		defer cancel()
 		return processXDelivery(ctx, app, job.InboxID, job.Body)
+	case inboundKindTikTok:
+		ctx, cancel := context.WithTimeout(ctx, tiktokEventTimeout)
+		defer cancel()
+		return processTikTokDelivery(ctx, app, job.InboxID, job.Body)
 	default:
 		app.lo.Error("unknown inbound job kind, dropping", "kind", job.Kind)
 		return nil

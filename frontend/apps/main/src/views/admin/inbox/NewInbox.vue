@@ -72,6 +72,14 @@
           :isNewForm="true"
         />
       </div>
+      <div v-else-if="selectedChannel === 'tiktok'">
+        <TikTokInboxForm
+          :initial-values="{}"
+          :submitForm="submitTikTokForm"
+          :isLoading="isLoading"
+          :isNewForm="true"
+        />
+      </div>
       <div v-else-if="selectedChannel === 'whatsapp'">
         <WhatsAppInboxForm
           :initial-values="{}"
@@ -102,6 +110,8 @@ import ApiInboxForm from '@/features/admin/inbox/ApiInboxForm.vue'
 import XInboxForm from '@/features/admin/inbox/XInboxForm.vue'
 import TelegramIcon from '@main/components/icons/TelegramIcon.vue'
 import XIcon from '@main/components/icons/XIcon.vue'
+import TikTokInboxForm from '@/features/admin/inbox/TikTokInboxForm.vue'
+import TikTokIcon from '@main/components/icons/TikTokIcon.vue'
 import api from '@/api'
 import { EMITTER_EVENTS } from '@/constants/emitterEvents.js'
 import { useEmitter } from '@/composables/useEmitter'
@@ -186,6 +196,12 @@ const channels = [
     subTitle: t('admin.inbox.help.x'),
     onClick: () => selectChannel('x'),
     icon: XIcon
+  },
+  {
+    title: t('admin.inbox.tiktok.title'),
+    subTitle: t('admin.inbox.help.tiktok'),
+    onClick: () => selectChannel('tiktok'),
+    icon: TikTokIcon
   }
 ]
 
@@ -301,6 +317,22 @@ const submitXForm = (values) => {
     {
       name: values.name,
       channel: 'x',
+      enabled: values.enabled ?? true,
+      csat_enabled: false,
+      prompt_tags_on_reply: values.prompt_tags_on_reply ?? false,
+      reopen_window_hours: values.reopen_window_hours ?? 0,
+      config: values.config
+    },
+    true
+  )
+}
+
+// TikTok inboxes open on their edit page, where the account is connected.
+const submitTikTokForm = (values) => {
+  createInbox(
+    {
+      name: values.name,
+      channel: 'tiktok',
       enabled: values.enabled ?? true,
       csat_enabled: false,
       prompt_tags_on_reply: values.prompt_tags_on_reply ?? false,

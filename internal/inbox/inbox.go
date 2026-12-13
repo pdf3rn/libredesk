@@ -37,10 +37,11 @@ const (
 	ChannelMessenger = "messenger"
 	ChannelInstagram = "instagram"
 	ChannelX         = "x"
+	ChannelTikTok    = "tiktok"
 )
 
 // secretConfigFields are top-level config fields encrypted at rest (WhatsApp, Telegram, API,
-// Messenger, Instagram and X).
+// Messenger, Instagram, X and TikTok).
 var secretConfigFields = []string{"access_token", "app_secret", "webhook_verify_token", "bot_token", "webhook_secret", "inbound_token", "client_secret", "bearer_token", "refresh_token", "key_blob"}
 
 // XKeptFields keep their stored value when an X inbox update leaves them empty or masked: the
@@ -48,6 +49,13 @@ var secretConfigFields = []string{"access_token", "app_secret", "webhook_verify_
 var XKeptFields = []string{
 	"client_secret", "bearer_token", "access_token", "refresh_token", "token_expires_at",
 	"user_id", "username", "key_blob", "key_version", "webhook_id", "subscription_id",
+}
+
+// TikTokKeptFields keep their stored value when a TikTok inbox update leaves them empty or
+// masked: the form edits only the app credentials, connecting the account fills in the rest.
+var TikTokKeptFields = []string{
+	"client_secret", "access_token", "refresh_token", "token_expires_at", "refresh_expires_at",
+	"business_id", "username", "display_name",
 }
 
 var (
@@ -563,6 +571,39 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
 			return imodels.Inbox{}, err
 		}
 		merged, err := m.mergeSecrets(current.Config, onlyApp, XKeptFields)
+		if err != nil {
+			return imodels.Inbox{}, err
+		}
+		inbox.Config = merged
+	case ChannelTikTok:
+		// As for X: the form edits the app credentials, connecting the account fills in the rest.
+		var updateCfg map[string]any
+		if err := json.Unmarshal(inbox.Config, &updateCfg); err != nil {
+			return imodels.Inbox{}, envelope.NewError(envelope.InputError, m.i18n.T("globals.messages.badRequest"), nil)
+		}
+		appOnly := map[string]any{}
+		for _, k := range []string{"client_id", "client_secret", "authorize_url"} {
+			if v, ok := updateCfg[k]; ok {
+				appOnly[k] = v
+			}
+		}
+		var currentCfg map[string]any
+		if err := json.Unmarshal(current.Config, &currentCfg); err == nil {
+			if prev, _ := currentCfg["client_id"].(string); prev != "" && prev != appOnly["client_id"] {
+				// Another app: the account's tokens were issued to the previous one.
+				for _, k := range []string{"access_token", "refresh_token", "token_expires_at", "refresh_expires_at"} {
+					delete(currentCfg, k)
+				}
+				if b, err := json.Marshal(currentCfg); err == nil {
+					current.Config = b
+				}
+			}
+		}
+		onlyApp, err := json.Marshal(appOnly)
+		if err != nil {
+			return imodels.Inbox{}, err
+		}
+		merged, err := m.mergeSecrets(current.Config, onlyApp, TikTokKeptFields)
 		if err != nil {
 			return imodels.Inbox{}, err
 		}

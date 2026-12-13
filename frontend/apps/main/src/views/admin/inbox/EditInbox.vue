@@ -63,6 +63,12 @@
         :isLoading="isLoading"
         v-else-if="inbox.channel === 'x'"
       />
+      <TikTokInboxForm
+        :initial-values="inbox"
+        :submitForm="submitForm"
+        :isLoading="isLoading"
+        v-else-if="inbox.channel === 'tiktok'"
+      />
       <WhatsAppChatLink v-if="inbox.channel === 'whatsapp' && inbox.id" :inbox-id="inbox.id" class="mt-6" />
       <InboxAIFallback v-if="inbox.id" :inbox-id="inbox.id" class="mt-6" />
     </div>
@@ -81,6 +87,7 @@ import TelegramInboxForm from '@/features/admin/inbox/TelegramInboxForm.vue'
 import ApiInboxForm from '@/features/admin/inbox/ApiInboxForm.vue'
 import MetaInboxForm from '@/features/admin/inbox/MetaInboxForm.vue'
 import XInboxForm from '@/features/admin/inbox/XInboxForm.vue'
+import TikTokInboxForm from '@/features/admin/inbox/TikTokInboxForm.vue'
 import { CustomBreadcrumb } from '@shared-ui/components/ui/breadcrumb/index.js'
 import CopyButton from '@/components/button/CopyButton.vue'
 import LoadingOverlay from '@main/components/layout/LoadingOverlay.vue'
@@ -228,6 +235,18 @@ const submitForm = (values) => {
     for (const field of ['client_secret', 'bearer_token']) {
       if (payload.config[field]?.includes('•')) payload.config[field] = ''
     }
+  } else if (inbox.value.channel === 'tiktok') {
+    // Only the app credentials are edited here; connecting the account keeps the rest.
+    payload = {
+      name: values.name,
+      channel: inbox.value.channel,
+      enabled: values.enabled,
+      csat_enabled: false,
+      prompt_tags_on_reply: values.prompt_tags_on_reply,
+      reopen_window_hours: values.reopen_window_hours,
+      config: { ...values.config }
+    }
+    if (payload.config.client_secret?.includes('•')) payload.config.client_secret = ''
   }
 
   return updateInbox(payload)

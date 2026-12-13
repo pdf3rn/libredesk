@@ -3,7 +3,8 @@ import {
   replyWindowLength,
   replyWindowState,
   formatDuration,
-  formatWindowLength
+  formatWindowLength,
+  tiktokSendableImage
 } from './replyWindow.js'
 
 const HOUR = 3600 * 1000
@@ -25,6 +26,15 @@ describe('replyWindowLength', () => {
     expect(replyWindowLength(conv('email'), {})).toBe(0)
     expect(replyWindowLength(conv('livechat'), {})).toBe(0)
     expect(replyWindowLength(conv('telegram'), {})).toBe(0)
+    expect(replyWindowLength(conv('tiktok'), {})).toBe(48 * HOUR)
+  })
+
+  it("counts down TikTok's 48 hours", () => {
+    const s = replyWindowState(conv('tiktok', 47), {}, now)
+    expect(s.level).toBe('closing')
+    expect(s.remainingMs).toBe(HOUR)
+    expect(replyWindowState(conv('tiktok', 49), {}, now).level).toBe('closed')
+    expect(formatWindowLength(48 * HOUR)).toBe('2 d')
   })
 
   it('has none for public replies to comments', () => {
@@ -77,5 +87,20 @@ describe('formatDuration', () => {
   it('names the window', () => {
     expect(formatWindowLength(24 * HOUR)).toBe('24 h')
     expect(formatWindowLength(7 * 24 * HOUR)).toBe('7 d')
+  })
+})
+
+describe('tiktokSendableImage', () => {
+  it('takes JPEG and PNG of up to 3 MB', () => {
+    expect(tiktokSendableImage({ content_type: 'image/jpeg', size: 1000 })).toBe(true)
+    expect(
+      tiktokSendableImage({ content_type: 'image/png; charset=binary', size: 3 * 1024 * 1024 })
+    ).toBe(true)
+    expect(tiktokSendableImage({ content_type: 'image/png', size: 3 * 1024 * 1024 + 1 })).toBe(
+      false
+    )
+    expect(tiktokSendableImage({ content_type: 'image/gif', size: 10 })).toBe(false)
+    expect(tiktokSendableImage({ content_type: 'application/pdf', size: 10 })).toBe(false)
+    expect(tiktokSendableImage({ content_type: 'image/jpeg', size: 0 })).toBe(false)
   })
 })

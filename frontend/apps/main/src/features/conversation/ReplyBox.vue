@@ -248,6 +248,7 @@ import ReplyBoxContent from '@/features/conversation/ReplyBoxContent.vue'
 import MetaCommentReplyBar from '@/features/conversation/MetaCommentReplyBar.vue'
 import ReplyWindowNotice from '@/features/conversation/ReplyWindowNotice.vue'
 import { metaCommentPost, metaCommentReplyProblem } from '@main/features/conversation/metaComment.js'
+import { tiktokSendableImage } from '@main/features/conversation/replyWindow.js'
 import { UserTypeAgent } from '@/constants/user'
 import { permissions as perms } from '@main/constants/permissions.js'
 
@@ -588,6 +589,19 @@ const processSend = async (
     emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
       variant: 'destructive',
       description: t('conversation.x.error.textOnly')
+    })
+    return
+  }
+
+  // TikTok takes JPEG or PNG images of up to 3 MB.
+  if (
+    !isPrivate &&
+    conversationStore.current.inbox_channel === 'tiktok' &&
+    mediaFiles.value.some((f) => !tiktokSendableImage(f))
+  ) {
+    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+      variant: 'destructive',
+      description: t('conversation.tiktok.error.imagesOnly')
     })
     return
   }

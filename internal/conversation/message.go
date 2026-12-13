@@ -267,6 +267,15 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 		outbound.To = []string{userID}
 	}
 
+	// TikTok replies go to the TikTok conversation, which is the contact's channel identity.
+	if inb.Channel() == inbox.ChannelTikTok {
+		convID, err := m.userStore.GetChannelIdentity(message.MessageReceiverID, inbox.ChannelTikTok)
+		if handleError(err, "error fetching tiktok conversation id for contact") {
+			return
+		}
+		outbound.To = []string{convID}
+	}
+
 	// Messenger and Instagram replies go to the person's page-scoped id. In a conversation about
 	// comments they go under the author's latest comment, or privately to its author.
 	if inb.Channel() == inbox.ChannelMessenger || inb.Channel() == inbox.ChannelInstagram {
@@ -443,7 +452,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
 			m.lo.Error("could not render email content using template", "id", message.ID, "error", err)
 			return fmt.Errorf("could not render email content using template: %w", err)
 		}
-	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelTelegram, inbox.ChannelAPI, inbox.ChannelMessenger, inbox.ChannelInstagram, inbox.ChannelX:
+	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelTelegram, inbox.ChannelAPI, inbox.ChannelMessenger, inbox.ChannelInstagram, inbox.ChannelX, inbox.ChannelTikTok:
 		m.RenderArticleReferences(message)
 		return nil
 	default:
