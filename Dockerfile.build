@@ -32,7 +32,9 @@ COPY . .
 COPY --from=frontend /src/frontend/dist ./frontend/dist
 COPY --from=frontend /src/static/widget.min.js ./static/widget.min.js
 # The SDK copy is prepared outside the module cache and the source tree (see the script).
-RUN ./scripts/xchat-sdk.sh /opt/xchat
+# Run through sh with CRs stripped: a checkout made on Windows (CRLF, no exec bit) would
+# otherwise fail with "./scripts/xchat-sdk.sh: not found".
+RUN sed -i 's/\r$//' scripts/xchat-sdk.sh && sh scripts/xchat-sdk.sh /opt/xchat
 ARG LIBREDESK_VERSION=v2.10.0-rc.3.13
 RUN GOWORK=/opt/xchat/go.work go build -tags "xchat musl" \
       -ldflags="-s -w -X 'main.buildString=${LIBREDESK_VERSION}' -X 'main.versionString=${LIBREDESK_VERSION}' -X 'github.com/abhinavxd/libredesk/internal/version.Version=${LIBREDESK_VERSION}'" \

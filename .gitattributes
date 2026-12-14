@@ -1,1 +1,4 @@
 VERSION export-subst
+
+# Shell scripts run inside Linux images: keep LF even on Windows checkouts (core.autocrlf).
+*.sh text eol=lf
