@@ -3,6 +3,8 @@ allowBuilds:
   cypress: true
   esbuild: true
   vue-demi: true
+minimumReleaseAgeExclude:
+  - vue-emoji-lite@0.1.0
 
 overrides:
   # @tailwindcss/typography pins 6.0.10 (GHSA for <6.1.5); 6.1.x keeps the same API.
