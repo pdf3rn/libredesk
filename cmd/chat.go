@@ -897,6 +897,15 @@ func resolveOrCreateExternalContact(app *App, claims Claims) (int, error) {
 	return user.ID, nil
 }
 
+// visitorName is the name a new visitor gets: the one given in the form, else none (the
+// contact is then named after the email), else "Visitor" in the app language.
+func visitorName(app *App, name, email string) string {
+	if strings.TrimSpace(name) != "" || strings.TrimSpace(email) != "" {
+		return name
+	}
+	return app.i18n.T("contact.type.visitor")
+}
+
 // createVisitorContact creates a new visitor contact from form data.
 func createVisitorContact(app *App, formData map[string]any, config livechat.Config, inbox imodels.Inbox) (umodels.User, string, map[string]any, error) {
 	// Validate form data and get final name/email/phone for new visitor.
@@ -910,7 +919,7 @@ func createVisitorContact(app *App, formData map[string]any, config livechat.Con
 
 	visitor := umodels.User{
 		Email:                  null.NewString(finalEmail, finalEmail != ""),
-		FirstName:              finalName,
+		FirstName:              visitorName(app, finalName, finalEmail),
 		PhoneNumber:            null.NewString(finalPhone, finalPhone != ""),
 		PhoneNumberCountryCode: null.NewString(finalPhoneCountryCode, finalPhoneCountryCode != ""),
 		CustomAttributes:       marshalCustomAttributes(formContactAttrs, app),

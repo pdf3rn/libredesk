@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat"
+	"github.com/abhinavxd/libredesk/internal/testutil"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/zerodha/logf"
@@ -153,5 +154,20 @@ func TestNormalizeChatSubject(t *testing.T) {
 				t.Fatalf("normalizeChatSubject(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestVisitorName(t *testing.T) {
+	app := &App{i18n: testutil.NewI18nLang(t, "es-ES")}
+	cases := []struct{ name, email, want string }{
+		{"Ana", "", "Ana"},
+		{"", "ana@example.test", ""}, // CreateVisitor names it after the email
+		{"  ", "", "Visitante"},
+		{"", "", "Visitante"},
+	}
+	for _, c := range cases {
+		if got := visitorName(app, c.name, c.email); got != c.want {
+			t.Errorf("visitorName(%q, %q) = %q, want %q", c.name, c.email, got, c.want)
+		}
 	}
 }
