@@ -1,6 +1,6 @@
 module github.com/abhinavxd/libredesk
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
@@ -42,19 +42,18 @@ require (
 	github.com/stretchr/testify v1.11.1
 	github.com/valyala/fasthttp v1.70.0
 	github.com/volatiletech/null/v9 v9.0.0
+	github.com/xdevplatform/chat-xdk/go/chatxdk v0.8.2
 	github.com/yuin/goldmark v1.8.4
-	github.com/zerodha/fastcache/stores/goredis/v9 v9.1.0
-	github.com/zerodha/fastcache/v4 v4.2.1
 	github.com/zerodha/fastglue v1.8.0
 	github.com/zerodha/logf v0.5.5
 	github.com/zerodha/simplesessions/stores/redis/v3 v3.0.0
 	github.com/zerodha/simplesessions/v3 v3.0.0
-	golang.org/x/crypto v0.58.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.47.0
 	golang.org/x/mod v0.42.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.27.0
-	golang.org/x/text v0.43.0
+	golang.org/x/text v0.44.0
 )
 
 require (
@@ -96,8 +95,7 @@ require (
 	github.com/ssor/bom v0.0.0-20170718123548-6386211fdfcf // indirect
 	github.com/stretchr/objx v0.5.2 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
-	github.com/xdevplatform/chat-xdk/go/chatxdk v0.8.2 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )

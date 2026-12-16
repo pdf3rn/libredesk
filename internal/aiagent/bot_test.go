@@ -27,7 +27,7 @@ func newBotTestManager(t *testing.T) *Manager {
 	t.Helper()
 	db := testutil.NewDB(t, "aiagent_bots")
 	lo := logf.New(logf.Opts{Level: logf.FatalLevel})
-	m, err := New(Opts{DB: db, Lo: &lo, I18n: testutil.NewI18n(t), EncryptionKey: testEncryptionKey, BotTimeout: 2 * time.Second}, nil, nil, nil, nil, nil, nil, nil, nil)
+	m, err := New(Opts{DB: db, Lo: &lo, I18n: testutil.NewI18n(t), EncryptionKey: testEncryptionKey, BotTimeout: 2 * time.Second}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

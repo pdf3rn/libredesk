@@ -767,9 +767,10 @@ const processSend = async (
           ...(privateCommentReply ? { meta_private_reply: true } : {})
         })
 
-        // A scheduled reply sits at its send time, so the server copy replaces the bubble at once.
-        if ((isPrivate || scheduledAt) && response?.data?.data) {
-          conversationStore.replacePendingMessage(convUUID, tempUUIDs[i], response.data.data)
+        if (response?.data?.data) {
+          // A scheduled reply sits at its send time, so the server copy replaces the bubble at once.
+          if (scheduledAt) conversationStore.replacePendingMessage(convUUID, tempUUIDs[i], response.data.data)
+          else conversationStore.confirmSentMessage(convUUID, tempUUIDs[i], response.data.data)
         }
       } catch (error) {
         hasMessageSendingErrored = true

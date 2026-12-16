@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/abhinavxd/libredesk/internal/envelope"
+	"github.com/abhinavxd/libredesk/internal/user"
 	"github.com/knadh/go-i18n"
 	"github.com/knadh/stuffbin"
 	"github.com/zerodha/fastglue"
@@ -190,4 +191,23 @@ func loadI18nLang(lang string, fs stuffbin.FileSystem, logger *logf.Logger) (*i1
 	}
 
 	return i, nil
+}
+
+// registerVisitorNames tells the user package the word for visitor in every language, so a
+// visitor named after it counts as having no name whatever the language was when it was saved.
+func registerVisitorNames(fs stuffbin.FileSystem) {
+	files, err := fs.Glob("/i18n/*.json")
+	if err != nil {
+		return
+	}
+	for _, f := range files {
+		b, err := fs.Read(f)
+		if err != nil {
+			continue
+		}
+		var messages map[string]string
+		if json.Unmarshal(b, &messages) == nil {
+			user.SetDefaultVisitorNames(messages["contact.type.visitor"])
+		}
+	}
 }

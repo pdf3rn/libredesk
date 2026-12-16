@@ -11,3 +11,5 @@ overrides:
   cross-spawn@7: ^7.1.1
   'chrome-remote-interface>ws': ^7.5.14
   'wait-on>joi': ^18.3.1
+minimumReleaseAgeExclude:
+  - vue-emoji-lite@0.1.0

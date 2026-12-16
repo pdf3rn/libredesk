@@ -38,23 +38,14 @@ func (m *Manager) BroadcastNewMessage(message *cmodels.Message, conv *cmodels.Co
 	data := map[string]any{
 		"conversation_uuid": message.ConversationUUID,
 		"uuid":              message.UUID,
-		"id":                message.ID,
 		"type":              message.Type,
 		"preview":           preview,
-		"created_at":        message.CreatedAt.Format(time.RFC3339Nano),
 		"sender_type":       message.SenderType,
 		"sender_id":         message.SenderID,
 		"conversation":      convToBroadcast(conv),
 	}
 
-	var meta map[string]any
-	if len(message.Meta) > 0 {
-		if err := json.Unmarshal(message.Meta, &meta); err == nil {
-			if echoID, ok := meta["echo_id"].(string); ok && echoID != "" {
-				data["echo_id"] = echoID
-			}
-		}
-	}
+	addMessageIdentity(data, message)
 
 	messageBytes, err := json.Marshal(wsmodels.Message{
 		Type: wsmodels.MessageTypeNewMessage,
@@ -148,6 +139,11 @@ func (m *Manager) BroadcastTypingToWidgetClientsOnly(conversationUUID string, is
 	if isTyping && m.typingHook != nil {
 		m.typingHook(conversationUUID)
 	}
+}
+
+func (m *Manager) broadcastReplyUpdate(message *cmodels.Message, fields map[string]any) {
+	addMessageIdentity(fields, message)
+	m.BroadcastMessageUpdate(message.ConversationUUID, message.UUID, fields)
 }
 
 // broadcastConvToAuthorized sends conv to the agents, on every instance, authorized under its
@@ -266,6 +262,18 @@ func (m *Manager) BroadcastConversationToWidget(conversationUUID string, contact
 	if liveChatInbox, ok := inboxInstance.(*livechat.LiveChat); ok {
 		data["uuid"] = conversationUUID
 		liveChatInbox.BroadcastConversationToClients(conversationUUID, contactID, data)
+	}
+}
+
+// Either event can arrive first, so both carry the fields that replace a pending reply.
+func addMessageIdentity(data map[string]any, message *cmodels.Message) {
+	data["id"] = message.ID
+	data["created_at"] = message.CreatedAt.Format(time.RFC3339Nano)
+	var meta struct {
+		EchoID string `json:"echo_id"`
+	}
+	if json.Unmarshal(message.Meta, &meta) == nil && meta.EchoID != "" {
+		data["echo_id"] = meta.EchoID
 	}
 }
 
