@@ -1474,6 +1474,7 @@ export const useConversationStore = defineStore('conversation', () => {
     resolveDraftType,
     addPendingMessage,
     confirmSentMessage,
+    replacePendingMessage,
     removePendingMessage,
     selectedUUIDs,
     selectedCount,

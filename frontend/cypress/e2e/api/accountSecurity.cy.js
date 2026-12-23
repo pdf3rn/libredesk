@@ -1,4 +1,4 @@
-// Account lockout and two-factor sign-in, through the API. CI sets
+// Account lockout, through the API. CI sets
 // rate_limit.login_lockout.max_attempts to 3; the loops below stop at the first 429, so the spec
 // also passes with the default of 10.
 describe('API: account security', () => {
@@ -28,12 +28,13 @@ describe('API: account security', () => {
       }).then(() => id)
     })
 
-  // failUntilLocked repeats a failing request until the server answers 429.
-  const failUntilLocked = (attempt, left = 12) => {
+  // failUntilLocked repeats a failing request until the account is locked. The code check has a
+  // shorter pause of its own that also answers 429, but without Retry-After.
+  const failUntilLocked = (attempt, left = 15) => {
     expect(left, 'locked before running out of attempts').to.be.greaterThan(0)
     return attempt().then((res) => {
-      if (res.status === 429) return res
-      expect(res.status).to.be.oneOf([400, 401, 403])
+      if (res.status === 429 && res.headers['retry-after']) return res
+      expect(res.status).to.be.oneOf([400, 401, 403, 429])
       return failUntilLocked(attempt, left - 1)
     })
   }
@@ -63,52 +64,32 @@ describe('API: account security', () => {
     signIn(twoFactorEmail, password).its('status').should('eq', 200)
   })
 
-  it('asks for a second factor once two-factor is on, and locks after wrong codes', () => {
-    // Turn two-factor on as the agent.
+  // twoFactor.cy.js covers the two-factor flow itself; this is what our account lockout adds to it.
+  it('locks the user after wrong two-factor codes, at the password step too', () => {
     cy.clearCookies()
     signIn(twoFactorEmail, password).its('status').should('eq', 200)
-    cy.api('POST', '/api/v1/agents/me/2fa/setup').then(({ body }) => {
-      const secret = body.data.secret
-      expect(secret).to.match(/^[A-Z2-7]+$/)
-      cy.task('totp', { secret }).then((code) => {
-        cy.api('POST', '/api/v1/agents/me/2fa/enable', { code, password }).then((res) => {
-          expect(res.body.data.recovery_codes).to.have.length.greaterThan(0)
+    cy.api('POST', '/api/v1/users/me/2fa/setup', { password }).then(({ body }) => {
+      cy.task('totpCode', body.data.secret).then((code) => {
+        cy.api('POST', '/api/v1/users/me/2fa/enable', { code, password }).its('status').should('eq', 200)
+      })
+    })
+
+    cy.clearCookies()
+    failUntilLocked(() =>
+      signIn(twoFactorEmail, password).then((res) => {
+        if (res.status !== 200) return res
+        expect(res.body.data.two_factor_required).to.eq(true)
+        return cy.request({
+          method: 'POST',
+          url: '/api/v1/auth/2fa/verify',
+          body: { code: '000000' },
+          failOnStatusCode: false
         })
       })
-      cy.api('GET', '/api/v1/agents/me/2fa').its('body.data.enabled').should('eq', true)
-
-      // The password alone now only earns a challenge.
-      cy.clearCookies()
-      signIn(twoFactorEmail, password).then(({ status, body }) => {
-        expect(status).to.eq(200)
-        expect(body.data.two_factor_required).to.eq(true)
-        expect(body.data.two_factor_token).to.be.a('string').and.not.be.empty
-        const token = body.data.two_factor_token
-
-        // Without the second step there is no session.
-        cy.request({ url: '/api/v1/agents/me', failOnStatusCode: false }).its('status').should('eq', 401)
-
-        // A right code completes the sign-in. Codes are single use, so take the next step's.
-        cy.task('totp', { secret, offset: 1 }).then((code) => {
-          cy.request('POST', '/api/v1/auth/login/2fa', { token, code }).its('status').should('eq', 200)
-        })
-        cy.request('/api/v1/agents/me').its('body.data.email').should('eq', twoFactorEmail)
-      })
-
-      // Wrong codes lock the user, and then the right password is refused as well.
-      cy.clearCookies()
-      failUntilLocked(() =>
-        signIn(twoFactorEmail, password).then((res) => {
-          if (res.status !== 200) return res
-          return cy.request({
-            method: 'POST',
-            url: '/api/v1/auth/login/2fa',
-            body: { token: res.body.data.two_factor_token, code: '000000' },
-            failOnStatusCode: false
-          })
-        })
-      )
-      signIn(twoFactorEmail, password).its('status').should('eq', 429)
+    )
+    signIn(twoFactorEmail, password).then(({ status, headers }) => {
+      expect(status).to.eq(429)
+      expect(Number(headers['retry-after'])).to.be.greaterThan(0)
     })
   })
 

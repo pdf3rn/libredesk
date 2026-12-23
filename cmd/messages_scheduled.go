@@ -121,16 +121,16 @@ func sendWhatsAppReaction(app *App, target conversation.ReactionTarget, emoji st
 	if err != nil {
 		return err
 	}
-	toPhone, err := app.user.GetChannelIdentity(target.ContactID, whatsappChannel.ChannelWhatsApp)
+	recipient, err := app.user.GetChannelRecipient(target.ContactID, whatsappChannel.ChannelWhatsApp, cfg.WABAID)
 	if err != nil {
 		return err
 	}
-	if toPhone == "" {
+	if recipient == "" {
 		return envelope.NewError(envelope.InputError, app.i18n.T("conversation.whatsapp.error.contactNoPhone"), nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), whatsappChannel.MetaCallTimeout)
 	defer cancel()
-	_, err = app.whatsappClient.SendReaction(ctx, cfg.Account(), toPhone, target.SourceID, emoji)
+	_, err = app.whatsappClient.SendReaction(ctx, cfg.Account(), recipient, target.SourceID, emoji)
 	return err
 }
 

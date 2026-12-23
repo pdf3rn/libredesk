@@ -102,8 +102,8 @@ importers:
         specifier: ^12.4.0
         version: 12.8.2
       axios:
-        specifier: ^1.20.0
-        version: 1.20.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        specifier: ^1.21.0
+        version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -188,7 +188,7 @@ importers:
         version: 1.16.1
       '@vitejs/plugin-vue':
         specifier: ^5.2.1
-        version: 5.2.4(vite@6.4.5(jiti@1.21.7)(sass@1.106.1))(vue@3.5.44)
+        version: 5.2.4(vite@6.4.6(jiti@1.21.7)(sass@1.106.1))(vue@3.5.44)
       '@vue/eslint-config-prettier':
         specifier: ^8.0.0
         version: 8.0.0(eslint@8.57.1(supports-color@8.1.1))(prettier@3.9.10)
@@ -232,11 +232,11 @@ importers:
         specifier: ^1.0.7
         version: 1.0.7(tailwindcss@3.4.19)
       vite:
-        specifier: ^6.4.4
-        version: 6.4.5(jiti@1.21.7)(sass@1.106.1)
+        specifier: ^6.4.6
+        version: 6.4.6(jiti@1.21.7)(sass@1.106.1)
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(jsdom@29.1.1)(vite@6.4.5(jiti@1.21.7)(sass@1.106.1))
+        version: 4.1.12(jsdom@29.1.1)(vite@6.4.6(jiti@1.21.7)(sass@1.106.1))
 
 packages:
 
@@ -1643,8 +1643,8 @@ packages:
   aws4@1.13.2:
     resolution: {integrity: sha512-lHe62zvbTB5eEABUVi/AwVh0ZKY9rMMDhmm+eeyuuUQbQ3+J+fONVQOZyj+DdrvD4BY33uYniyRJ4UJIaSKAfw==}
 
-  axios@1.20.0:
-    resolution: {integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==}
+  axios@1.22.0:
+    resolution: {integrity: sha512-lVasoE0YvI6ep7jo1dAsukB7lV6VO7uqQZv03ylIc4g7Y2Vamnl0Fim+EBPgp24gUPgqbDXRAMvynAW4KK119g==}
 
   babel-plugin-macros@3.1.0:
     resolution: {integrity: sha512-Cg7TFGpIr01vOQNODXOOaGz2NpCU5gl8x1qJFbb6hbZxR7XrcE2vtbAsTAbJ7/xwJtUuJEw8K8Zr/AE0LHlesg==}
@@ -3106,10 +3106,6 @@ packages:
   proxy-from-env@1.0.0:
     resolution: {integrity: sha512-F2JHgJQ1iqwnHDcQjVBsq3n/uoaFL+iPW/eAeL7kVxy/2RrWaN4WroKjjvbsoRtv0ftelNyC01bjRhn/bhcf4A==}
 
-  proxy-from-env@2.1.0:
-    resolution: {integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==}
-    engines: {node: '>=10'}
-
   ps-tree@1.2.0:
     resolution: {integrity: sha512-0VnamPPYHl4uaU/nSFeZZpR21QAWRz+sRv4iW9+v/GS/J5U5iZB5BNN6J0RMoOvdx2gWM2+ZFMIm58q24e4UYA==}
     engines: {node: '>= 0.10'}
@@ -3563,8 +3559,8 @@ packages:
     resolution: {integrity: sha512-ZZKSmDAEFOijERBLkmYfJ+vmk3w+7hOLYDNkRCuRuMJGEmqYNCNLyBBFwWKVMhfwaEF3WOd0Zlw86U/WC/+nYw==}
     engines: {'0': node >=0.6.0}
 
-  vite@6.4.5:
-    resolution: {integrity: sha512-4enwjFfi4IwtEh0w+jPzpLVOFQiPHmmzPxcHXQOyEur47o6u0jE573DmGpjA+7irXoMLYRZD5ZaFUEneS3abPg==}
+  vite@6.4.6:
+    resolution: {integrity: sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==}
     engines: {node: ^18.0.0 || ^20.0.0 || >=22.0.0}
     hasBin: true
     peerDependencies:
@@ -5061,9 +5057,9 @@ snapshots:
       '@unovis/ts': 1.7.1(supports-color@8.1.1)
       vue: 3.5.44
 
-  '@vitejs/plugin-vue@5.2.4(vite@6.4.5(jiti@1.21.7)(sass@1.106.1))(vue@3.5.44)':
+  '@vitejs/plugin-vue@5.2.4(vite@6.4.6(jiti@1.21.7)(sass@1.106.1))(vue@3.5.44)':
     dependencies:
-      vite: 6.4.5(jiti@1.21.7)(sass@1.106.1)
+      vite: 6.4.6(jiti@1.21.7)(sass@1.106.1)
       vue: 3.5.44
 
   '@vitest/expect@4.1.12':
@@ -5075,13 +5071,13 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.0
 
-  '@vitest/mocker@4.1.12(vite@6.4.5(jiti@1.21.7)(sass@1.106.1))':
+  '@vitest/mocker@4.1.12(vite@6.4.6(jiti@1.21.7)(sass@1.106.1))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 6.4.5(jiti@1.21.7)(sass@1.106.1)
+      vite: 6.4.6(jiti@1.21.7)(sass@1.106.1)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -5318,12 +5314,11 @@ snapshots:
 
   aws4@1.13.2: {}
 
-  axios@1.20.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
+  axios@1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
       follow-redirects: 1.16.2(debug@4.4.3(supports-color@8.1.1))
       form-data: 4.0.6
       https-proxy-agent: 5.0.1(supports-color@8.1.1)
-      proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -6865,8 +6860,6 @@ snapshots:
 
   proxy-from-env@1.0.0: {}
 
-  proxy-from-env@2.1.0: {}
-
   ps-tree@1.2.0:
     dependencies:
       event-stream: 3.3.4
@@ -7359,7 +7352,7 @@ snapshots:
       core-util-is: 1.0.2
       extsprintf: 1.3.0
 
-  vite@6.4.5(jiti@1.21.7)(sass@1.106.1):
+  vite@6.4.6(jiti@1.21.7)(sass@1.106.1):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.7)
@@ -7372,10 +7365,10 @@ snapshots:
       jiti: 1.21.7
       sass: 1.106.1
 
-  vitest@4.1.12(jsdom@29.1.1)(vite@6.4.5(jiti@1.21.7)(sass@1.106.1)):
+  vitest@4.1.12(jsdom@29.1.1)(vite@6.4.6(jiti@1.21.7)(sass@1.106.1)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@6.4.5(jiti@1.21.7)(sass@1.106.1))
+      '@vitest/mocker': 4.1.12(vite@6.4.6(jiti@1.21.7)(sass@1.106.1))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -7392,7 +7385,7 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.17
       tinyrainbow: 3.2.0
-      vite: 6.4.5(jiti@1.21.7)(sass@1.106.1)
+      vite: 6.4.6(jiti@1.21.7)(sass@1.106.1)
       why-is-node-running: 2.3.0
     optionalDependencies:
       jsdom: 29.1.1
@@ -7470,7 +7463,7 @@ snapshots:
 
   wait-on@9.0.4(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
-      axios: 1.20.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      axios: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       joi: 18.3.2
       lodash: 4.18.1
       minimist: 1.2.8

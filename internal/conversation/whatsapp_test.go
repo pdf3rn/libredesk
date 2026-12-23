@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/dbutil"
@@ -37,6 +38,8 @@ type whatsAppReplyTemplates struct {
 func (whatsAppReplyMedia) LinkMessageMediaTx(*sqlx.Tx, int, []mmodels.Media, []string, int) error {
 	return nil
 }
+
+func (whatsAppReplyWebhook) HasSubscribers(wmodels.WebhookEvent) bool { return true }
 
 func (whatsAppReplyWebhook) TriggerEvent(wmodels.WebhookEvent, any) {}
 
@@ -169,6 +172,36 @@ func TestQueueWhatsAppReplyVariables(t *testing.T) {
 			"",  /** sendFrom **/
 			map[string]any{}); err == nil || !strings.Contains(err.Error(), "4096") {
 			t.Fatalf("expected rendered content to exceed the limit, got %v", err)
+		}
+	})
+
+	t.Run("retired number cannot be linked again by a reply", func(t *testing.T) {
+		if err := users.SetContactPhoneIfMissing(contactID, "5550000100", "US"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO conversation_messages (conversation_id, sender_id, sender_type, type, status)
+			VALUES ($1, $2, 'contact', 'incoming', 'received')`, conv.ID, contactID); err != nil {
+			t.Fatal(err)
+		}
+		var otherID int
+		if err := db.Get(&otherID, `INSERT INTO users (type, first_name) VALUES ('contact', 'Other') RETURNING id`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := users.LinkChannelIdentity(otherID, "whatsapp", "15550000200"); err != nil {
+			t.Fatal(err)
+		}
+		if err := users.UpdateChannelIdentities(whatsappChannel.ChannelWhatsApp, user.ChannelIdentityChange{OldPhone: "15550000100", NewPhone: "15550000200", AccountID: "WABA-A"}); err != nil {
+			t.Fatal(err)
+		}
+		record, err := inboxes.GetDBRecord(inboxID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.prepareWhatsAppOutbound(record, conv.UUID, "hello", false /** hasAttachments **/, map[string]any{}, time.Time{}); err == nil {
+			t.Fatal("queued a reply to a retired phone")
+		}
+		if to, err := users.GetChannelRecipient(contactID, whatsappChannel.ChannelWhatsApp, "WABA-A"); err != nil || to != "" {
+			t.Fatalf("unexpected outbound identity %q, %v", to, err)
 		}
 	})
 }

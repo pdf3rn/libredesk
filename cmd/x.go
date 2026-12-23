@@ -466,7 +466,7 @@ func upsertXContact(ctx context.Context, app *App, inboxID int, userID string) (
 		}
 	}
 	contact := umodels.User{Type: umodels.UserTypeContact, FirstName: first, LastName: last}
-	return app.user.UpsertContactByChannelIdentity(xchat.ChannelX, userID, &contact)
+	return app.user.UpsertChannelContact(xchat.ChannelX, userID, &contact)
 }
 
 // prepareXInbox checks the app credentials of a new or edited X inbox.

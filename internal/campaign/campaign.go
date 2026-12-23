@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -367,9 +368,13 @@ func (m *Manager) PauseWithError(id int, reason string) error {
 
 // ---- Audience ----
 
-// audienceSQL selects a segment's contacts with their WhatsApp number, whether the campaign
-// may send to them and, if not, why. The segment's arguments come after args.
-func audienceSQL(rules amodels.Rules, consentMode string, args []any) (string, []any, error) {
+// audienceSQL selects a segment's contacts with the WhatsApp identifier the inbox can write to,
+// whether the campaign may send to them and, if not, why. As when a message is sent, a phone number
+// works from every account and a user ID only from the account it belongs to. The inbox and the
+// segment's arguments come after args.
+func audienceSQL(rules amodels.Rules, consentMode string, inboxID int, args []any) (string, []any, error) {
+	args = append(args, inboxID)
+	inboxArg := "$" + strconv.Itoa(len(args))
 	where, args, err := audience.FilterSQL(rules, args)
 	if err != nil {
 		return "", nil, err
@@ -385,14 +390,18 @@ func audienceSQL(rules amodels.Rules, consentMode string, args []any) (string, [
 			ELSE '' END AS reason
 		FROM users u
 		LEFT JOIN LATERAL (SELECT ci.identifier FROM contact_channel_identities ci
-			WHERE ci.contact_id = u.id AND ci.channel = 'whatsapp' ORDER BY ci.id LIMIT 1) wa ON TRUE
+			WHERE ci.contact_id = u.id AND ci.channel = 'whatsapp' AND ci.retired_at IS NULL
+				AND (ci.identifier ~ '^[0-9]+$'
+					OR (SELECT i.config->>'waba_id' FROM inboxes i WHERE i.id = ` + inboxArg + `::int) = ANY(ci.channel_account_ids))
+			ORDER BY (ci.identifier ~ '^[0-9]+$') DESC, ci.valid_from DESC NULLS LAST, ci.id DESC LIMIT 1) wa ON TRUE
 		WHERE ` + where
 	return query, args, nil
 }
 
-// Reach counts who a campaign over rules would reach.
-func (m *Manager) Reach(ctx context.Context, rules amodels.Rules, consentMode string) (models.Reach, error) {
-	query, args, err := audienceSQL(rules, consentMode, nil)
+// Reach counts who a campaign over rules would reach from an inbox. Without an inbox (0) only the
+// contacts with a phone number count.
+func (m *Manager) Reach(ctx context.Context, rules amodels.Rules, consentMode string, inboxID int) (models.Reach, error) {
+	query, args, err := audienceSQL(rules, consentMode, inboxID, nil)
 	if err != nil {
 		return models.Reach{}, envelope.NewError(envelope.InputError, err.Error(), nil)
 	}
@@ -425,6 +434,7 @@ func (m *Manager) BuildAudiences(ctx context.Context) error {
 		ID          int            `db:"id"`
 		Rules       *amodels.Rules `db:"rules"`
 		ConsentMode string         `db:"consent_mode"`
+		InboxID     int            `db:"inbox_id"`
 	}
 	if err := m.q.GetCampaignsWithoutAudience.Select(&rows); err != nil {
 		return err
@@ -436,7 +446,7 @@ func (m *Manager) BuildAudiences(ctx context.Context) error {
 			}
 			continue
 		}
-		query, args, err := audienceSQL(*r.Rules, r.ConsentMode, []any{r.ID})
+		query, args, err := audienceSQL(*r.Rules, r.ConsentMode, r.InboxID, []any{r.ID})
 		if err != nil {
 			if err := m.PauseWithError(r.ID, err.Error()); err != nil {
 				return err

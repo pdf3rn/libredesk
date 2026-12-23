@@ -243,7 +243,7 @@ func processAPIInboundMessage(app *App, rec imodels.Inbox, req apiInboundMessage
 		Email:       null.NewString(strings.ToLower(strings.TrimSpace(req.Contact.Email)), req.Contact.Email != ""),
 		PhoneNumber: null.NewString(strings.TrimSpace(req.Contact.PhoneNumber), req.Contact.PhoneNumber != ""),
 	}
-	contactID, err := app.user.UpsertContactByChannelIdentity(apichannel.ChannelAPI, identifier, &contact)
+	contactID, err := app.user.UpsertChannelContact(apichannel.ChannelAPI, identifier, &contact)
 	if err != nil {
 		return "", "", err
 	}

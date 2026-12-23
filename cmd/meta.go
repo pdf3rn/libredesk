@@ -377,7 +377,7 @@ func processMetaComment(ctx context.Context, app *App, rec imodels.Inbox, cfg me
 	if name := strings.TrimSpace(c.AuthorName); name != "" {
 		first, last, _ = strings.Cut(name, " ")
 	}
-	contactID, err := app.user.UpsertContactByChannelIdentity(channel, identity, &umodels.User{Type: umodels.UserTypeContact, FirstName: first, LastName: last})
+	contactID, err := app.user.UpsertChannelContact(channel, identity, &umodels.User{Type: umodels.UserTypeContact, FirstName: first, LastName: last})
 	if err != nil {
 		return fmt.Errorf("resolving contact: %w", err)
 	}
@@ -493,7 +493,7 @@ var storeMetaMessage = func(app *App, msg cmodels.Message, isNew bool) error {
 // while the contact still has the default name; without it the contact keeps the default.
 func upsertMetaContact(ctx context.Context, app *App, channel string, cfg metaChannel.Config, sender string) (int, error) {
 	contact := umodels.User{Type: umodels.UserTypeContact, FirstName: metaDefaultContactName}
-	id, err := app.user.UpsertContactByChannelIdentity(channel, sender, &contact)
+	id, err := app.user.UpsertChannelContact(channel, sender, &contact)
 	if err != nil {
 		return 0, err
 	}

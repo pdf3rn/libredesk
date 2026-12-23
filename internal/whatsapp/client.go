@@ -112,22 +112,13 @@ func (c *Client) checkPhoneNumberInWABA(ctx context.Context, acc Account) error 
 	return fmt.Errorf("phone number ID %s does not belong to WhatsApp business account %s", acc.PhoneNumberID, acc.WABAID)
 }
 
-func (c *Client) SendText(ctx context.Context, acc Account, toPhone, body, replyToID string) (string, error) {
-	payload := map[string]any{
-		"messaging_product": "whatsapp",
-		"recipient_type":    "individual",
-		"to":                toPhone,
-		"type":              "text",
-		"text":              map[string]any{"body": body, "preview_url": false},
-	}
-	if replyToID != "" {
-		payload["context"] = map[string]string{"message_id": replyToID}
-	}
-	return c.sendMessage(ctx, acc, payload)
+func (c *Client) SendText(ctx context.Context, acc Account, recipient, body, replyToID string) (string, error) {
+	text := map[string]any{"body": body, "preview_url": false}
+	return c.sendMessage(ctx, acc, recipient, "text", text, replyToID)
 }
 
 // SendMedia sends a media message. MediaType is one of image, video, audio, document, sticker.
-func (c *Client) SendMedia(ctx context.Context, acc Account, toPhone, mediaType, mediaID, caption, filename, replyToID string) (string, error) {
+func (c *Client) SendMedia(ctx context.Context, acc Account, recipient, mediaType, mediaID, caption, filename, replyToID string) (string, error) {
 	media := map[string]any{"id": mediaID}
 	if caption != "" && (mediaType == "image" || mediaType == "video" || mediaType == "document") {
 		media["caption"] = caption
@@ -135,43 +126,17 @@ func (c *Client) SendMedia(ctx context.Context, acc Account, toPhone, mediaType,
 	if filename != "" && mediaType == "document" {
 		media["filename"] = filename
 	}
-	payload := map[string]any{
-		"messaging_product": "whatsapp",
-		"recipient_type":    "individual",
-		"to":                toPhone,
-		"type":              mediaType,
-		mediaType:           media,
-	}
-	if replyToID != "" {
-		payload["context"] = map[string]string{"message_id": replyToID}
-	}
-	return c.sendMessage(ctx, acc, payload)
+	return c.sendMessage(ctx, acc, recipient, mediaType, media, replyToID)
 }
 
 // SendInteractive sends a message with reply buttons or a list. Meta only delivers it inside the 24h window.
-func (c *Client) SendInteractive(ctx context.Context, acc Account, toPhone string, interactive map[string]any, replyToID string) (string, error) {
-	payload := map[string]any{
-		"messaging_product": "whatsapp",
-		"recipient_type":    "individual",
-		"to":                toPhone,
-		"type":              "interactive",
-		"interactive":       interactive,
-	}
-	if replyToID != "" {
-		payload["context"] = map[string]string{"message_id": replyToID}
-	}
-	return c.sendMessage(ctx, acc, payload)
+func (c *Client) SendInteractive(ctx context.Context, acc Account, recipient string, interactive map[string]any, replyToID string) (string, error) {
+	return c.sendMessage(ctx, acc, recipient, "interactive", interactive, replyToID)
 }
 
 // SendReaction puts an emoji on a message of the chat. An empty emoji removes the business's reaction.
-func (c *Client) SendReaction(ctx context.Context, acc Account, toPhone, messageID, emoji string) (string, error) {
-	return c.sendMessage(ctx, acc, map[string]any{
-		"messaging_product": "whatsapp",
-		"recipient_type":    "individual",
-		"to":                toPhone,
-		"type":              "reaction",
-		"reaction":          map[string]string{"message_id": messageID, "emoji": emoji},
-	})
+func (c *Client) SendReaction(ctx context.Context, acc Account, recipient, messageID, emoji string) (string, error) {
+	return c.sendMessage(ctx, acc, recipient, "reaction", map[string]any{"message_id": messageID, "emoji": emoji}, "" /** replyToID **/)
 }
 
 // SendTypingIndicator shows the contact that a reply is being written, for up to 25 seconds or until
@@ -188,7 +153,7 @@ func (c *Client) SendTypingIndicator(ctx context.Context, acc Account, messageID
 	return err
 }
 
-func (c *Client) SendTemplate(ctx context.Context, acc Account, toPhone, name, language string, components []map[string]any) (string, error) {
+func (c *Client) SendTemplate(ctx context.Context, acc Account, recipient, name, language string, components []map[string]any) (string, error) {
 	tmpl := map[string]any{
 		"name":     name,
 		"language": map[string]string{"code": language},
@@ -196,14 +161,7 @@ func (c *Client) SendTemplate(ctx context.Context, acc Account, toPhone, name, l
 	if len(components) > 0 {
 		tmpl["components"] = components
 	}
-	payload := map[string]any{
-		"messaging_product": "whatsapp",
-		"recipient_type":    "individual",
-		"to":                toPhone,
-		"type":              "template",
-		"template":          tmpl,
-	}
-	return c.sendMessage(ctx, acc, payload)
+	return c.sendMessage(ctx, acc, recipient, "template", tmpl, "" /** replyToID **/)
 }
 
 // SubscribeWebhook subscribes the app to the WABA and points its webhook at callbackURL, which Meta verifies with a GET handshake so it must be publicly reachable.
@@ -395,7 +353,22 @@ func (c *Client) EditTemplate(ctx context.Context, acc Account, metaTemplateID s
 	return err
 }
 
-func (c *Client) sendMessage(ctx context.Context, acc Account, payload any) (string, error) {
+// Meta expects a BSUID in "recipient" and a phone number in "to".
+func (c *Client) sendMessage(ctx context.Context, acc Account, recipient, messageType string, content map[string]any, replyToID string) (string, error) {
+	payload := map[string]any{
+		"messaging_product": "whatsapp",
+		"recipient_type":    "individual",
+		"type":              messageType,
+		messageType:         content,
+	}
+	if IsBSUID(recipient) {
+		payload["recipient"] = recipient
+	} else {
+		payload["to"] = recipient
+	}
+	if replyToID != "" {
+		payload["context"] = map[string]string{"message_id": replyToID}
+	}
 	endpoint := fmt.Sprintf("%s/%s/%s/messages", c.baseURL, acc.Version(), acc.PhoneNumberID)
 	body, err := c.doRequest(ctx, http.MethodPost, endpoint, payload, acc)
 	if err != nil {

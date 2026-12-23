@@ -60,6 +60,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/tag"
 	"github.com/abhinavxd/libredesk/internal/team"
 	"github.com/abhinavxd/libredesk/internal/template"
+	"github.com/abhinavxd/libredesk/internal/twofactor"
 	"github.com/abhinavxd/libredesk/internal/user"
 	"github.com/abhinavxd/libredesk/internal/webhook"
 	whatsappapi "github.com/abhinavxd/libredesk/internal/whatsapp"
@@ -106,6 +107,8 @@ const (
 // App is the global app context which is passed and injected in the http handlers.
 type App struct {
 	proactive          *proactive.Manager
+	twoFactor          *twofactor.Manager
+	requireTwoFactor   atomic.Bool
 	ctx                context.Context
 	fs                 stuffbin.FileSystem
 	consts             atomic.Value
@@ -289,8 +292,9 @@ func main() {
 		team                        = initTeam(db, i18n)
 		businessHours               = initBusinessHours(db, i18n)
 		webhook                     = initWebhook(db, i18n, ssrfControl)
-		user                        = initUser(i18n, db)
+		user                        = initUser(i18n, db, webhook)
 		auth                        = initAuth(oidc, rdb, i18n, ssrfControl)
+		twoFactor                   = initTwoFactor(db, i18n)
 		wsHub                       = initWS(user)
 		notifier                    = initNotifier()
 		userNotification            = initUserNotification(db, i18n)
@@ -318,6 +322,8 @@ func main() {
 		log.Fatalf("error initializing cluster: %v", err)
 	}
 	automation.SetConversationStore(conversation)
+	sla.SetConversationStore(conversation)
+	automation.SetBusinessHoursChecker(sla.IsWithinBusinessHours)
 	systemUser, err := user.GetSystemUser()
 	if err != nil {
 		log.Fatalf("error fetching system user: %v", err)
@@ -330,6 +336,7 @@ func main() {
 		}
 	})
 	conversation.SetAIAgent(aiAgent)
+	conversation.SetCustomAttributeStore(attributes)
 
 	waClient := initWhatsAppClient()
 	warnMetaAPIURL()
@@ -395,6 +402,7 @@ func main() {
 		activityLog:      initActivityLog(db, i18n),
 		customAttribute:  attributes,
 		authz:            initAuthz(i18n),
+		twoFactor:        twoFactor,
 		view:             initView(db, i18n),
 		report:           initReport(db, i18n),
 		search:           initSearch(db, i18n, conversation),
@@ -426,6 +434,7 @@ func main() {
 		cluster:          node,
 	}
 	app.consts.Store(constants)
+	app.requireTwoFactor.Store(ko.Bool("security.require_two_factor"))
 
 	conversation.AddIncomingMessageHook(makeConsentKeywordHook(app))
 	// With a wait of 0 minutes the AI assistant answers a waiting customer at once instead of at

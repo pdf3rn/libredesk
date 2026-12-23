@@ -2,203 +2,268 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"strconv"
-	"time"
 
 	amodels "github.com/abhinavxd/libredesk/internal/auth/models"
 	"github.com/abhinavxd/libredesk/internal/envelope"
-	"github.com/abhinavxd/libredesk/internal/httputil"
 	"github.com/abhinavxd/libredesk/internal/metrics"
-	"github.com/redis/go-redis/v9"
+	"github.com/abhinavxd/libredesk/internal/user/models"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
 )
 
-const (
-	// twoFactorChallengeTTL is how long a user has to type their code after the password.
-	twoFactorChallengeTTL = 5 * time.Minute
-	// twoFactorMaxAttempts is how many wrong codes end a challenge.
-	twoFactorMaxAttempts = 5
-	twoFactorKeyPrefix   = "libredesk:2fa:challenge:"
-	redisCallTimeout     = 5 * time.Second
-)
-
-type twoFactorLoginRequest struct {
-	Token string `json:"token"`
-	Code  string `json:"code"`
-}
-
-type twoFactorCodeRequest struct {
-	Code     string `json:"code"`
+type twoFactorRequest struct {
 	Password string `json:"password"`
+	Code     string `json:"code"`
 }
 
-// newTwoFactorChallenge remembers, for a few minutes, that a user gave the right password.
-func newTwoFactorChallenge(app *App, userID int) (string, error) {
+func handleVerifyTwoFactorLogin(r *fastglue.Request) error {
+	app := r.Context.(*App)
+	var req twoFactorRequest
+	if err := r.Decode(&req, "json"); err != nil {
+		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("errors.parsingRequest"), nil))
+	}
+	user, err := pendingLoginUser(r)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), redisCallTimeout)
 	defer cancel()
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	token := hex.EncodeToString(b)
-	if err := app.redis.Set(ctx, twoFactorKeyPrefix+token, userID, twoFactorChallengeTTL).Err(); err != nil {
-		app.lo.Error("error saving two-factor challenge", "error", err)
-		return "", err
-	}
-	return token, nil
-}
-
-// handleTwoFactorLogin completes a password login with a code from the authenticator app or
-// a recovery code.
-func handleTwoFactorLogin(r *fastglue.Request) error {
-	var (
-		app = r.Context.(*App)
-		ip  = httputil.ClientIP(r.RequestCtx, app.clientIPHeader)
-		req twoFactorLoginRequest
-	)
-	ctx, cancel := context.WithTimeout(context.Background(), redisCallTimeout)
-	defer cancel()
-	if err := r.Decode(&req, "json"); err != nil || req.Token == "" || req.Code == "" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
-	}
-	expired := envelope.NewError(envelope.InputError, app.i18n.T("user.twoFactor.challengeExpired"), nil)
-	key := twoFactorKeyPrefix + req.Token
-	userID, err := app.redis.Get(ctx, key).Int()
-	if errors.Is(err, redis.Nil) {
-		return sendErrorEnvelope(r, expired)
-	} else if err != nil {
-		app.lo.Error("error reading two-factor challenge", "error", err)
-		return sendErrorEnvelope(r, envelope.NewError(envelope.GeneralError, app.i18n.T("globals.messages.somethingWentWrong"), nil))
-	}
-
-	if locked, wait := app.loginLockout.Locked(ctx, loginUserKey(userID)); locked {
+	if locked, wait := app.loginLockout.Locked(ctx, loginUserKey(user.ID)); locked {
 		return sendAccountLocked(r, app, wait)
 	}
-	if err := app.user.VerifyTwoFactor(userID, req.Code); err != nil {
-		app.loginLockout.Fail(ctx, loginUserKey(userID))
-		metrics.LoginFailures.Inc("two_factor")
-		attempts, aerr := app.redis.Incr(ctx, key+":attempts").Result()
-		if aerr == nil {
-			app.redis.Expire(ctx, key+":attempts", twoFactorChallengeTTL)
-		}
-		if aerr != nil || attempts >= twoFactorMaxAttempts {
-			app.redis.Del(ctx, key, key+":attempts")
-			app.lo.Warn("two-factor challenge ended after repeated wrong codes", "user_id", userID)
-			return sendErrorEnvelope(r, expired)
+	if err := app.twoFactor.VerifyLogin(user.ID, req.Code); err != nil {
+		var envErr envelope.Error
+		if errors.As(err, &envErr) && (envErr.ErrorType == envelope.InputError || envErr.ErrorType == envelope.RateLimitError) {
+			app.loginLockout.Fail(ctx, loginUserKey(user.ID))
+			metrics.LoginFailures.Inc("two_factor")
 		}
 		return sendErrorEnvelope(r, err)
 	}
-	// A challenge signs in once.
-	if n, err := app.redis.Del(ctx, key, key+":attempts").Result(); err != nil || n == 0 {
-		return sendErrorEnvelope(r, expired)
-	}
-
-	user, err := app.user.GetAgent(userID, "")
-	if err != nil {
+	if err := app.auth.ConsumePendingLogin(r); err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	if !user.Enabled {
-		return sendErrorEnvelope(r, envelope.NewError(envelope.GeneralError, app.i18n.T("user.accountDisabled"), nil))
-	}
-	return completeLogin(r, app, user, ip)
+	return completeLogin(r, user)
 }
 
-// handleGetTwoFactorStatus returns whether the current user has two-factor on.
-func handleGetTwoFactorStatus(r *fastglue.Request) error {
+// handleBeginLoginTwoFactorSetup starts authenticator setup for an agent who passed the password step while two-factor is required.
+func handleBeginLoginTwoFactorSetup(r *fastglue.Request) error {
 	app := r.Context.(*App)
-	auser := r.RequestCtx.UserValue("user").(amodels.User)
-	st, err := app.user.GetTwoFactorStatus(auser.ID)
+	if !app.requireTwoFactor.Load() {
+		return sendErrorEnvelope(r, envelope.NewError(envelope.UnauthorizedError, app.i18n.T("auth.oidcSessionExpired"), nil))
+	}
+	user, err := pendingLoginUser(r)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	return r.SendEnvelope(st)
-}
-
-// handleBeginTwoFactorSetup creates a secret for the current user's authenticator app.
-func handleBeginTwoFactorSetup(r *fastglue.Request) error {
-	app := r.Context.(*App)
-	auser := r.RequestCtx.UserValue("user").(amodels.User)
-	issuer := app.consts.Load().(*constants).SiteName
-	if issuer == "" {
-		issuer = "Libredesk"
-	}
-	setup, err := app.user.BeginTwoFactorSetup(auser.ID, issuer, auser.Email)
+	setup, err := app.twoFactor.BeginSetup(user.ID, user.Email.String)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
+	r.RequestCtx.Response.Header.Set("Cache-Control", "no-store")
 	return r.SendEnvelope(setup)
 }
 
-// handleEnableTwoFactor turns two-factor on with a first code and returns the recovery codes.
+// handleConfirmLoginTwoFactorSetup enables the authenticator from a required setup and finishes the sign-in.
+func handleConfirmLoginTwoFactorSetup(r *fastglue.Request) error {
+	app := r.Context.(*App)
+	var req twoFactorRequest
+	if err := r.Decode(&req, "json"); err != nil {
+		return sendErrorEnvelope(r, envelope.NewError(envelope.InputError, app.i18n.T("errors.parsingRequest"), nil))
+	}
+	user, err := pendingLoginUser(r)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	codes, err := app.twoFactor.ConfirmSetup(user.ID, req.Code)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	app.lo.Info("two-factor authentication enabled", "user_id", user.ID)
+	if err := app.auth.ConsumePendingLogin(r); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	if err := startLoginSession(r, user); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	r.RequestCtx.Response.Header.Set("Cache-Control", "no-store")
+	return r.SendEnvelope(map[string]any{"user": user, "recovery_codes": codes})
+}
+
+func handleGetTwoFactor(r *fastglue.Request) error {
+	app := r.Context.(*App)
+	user := r.RequestCtx.UserValue("user").(amodels.User)
+	status, err := app.twoFactor.Status(user.ID)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	r.RequestCtx.Response.Header.Set("Cache-Control", "no-store")
+	return r.SendEnvelope(map[string]any{"enabled": status.Enabled, "recovery_codes_remaining": status.RecoveryCodesRemaining, "required": app.requireTwoFactor.Load()})
+}
+
+func handleSetupTwoFactor(r *fastglue.Request) error {
+	app := r.Context.(*App)
+	_, user, err := verifyTwoFactorPassword(r)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	setup, err := app.twoFactor.BeginSetup(user.ID, user.Email.String)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	r.RequestCtx.Response.Header.Set("Cache-Control", "no-store")
+	return r.SendEnvelope(setup)
+}
+
 func handleEnableTwoFactor(r *fastglue.Request) error {
 	app := r.Context.(*App)
-	auser := r.RequestCtx.UserValue("user").(amodels.User)
-	var req twoFactorCodeRequest
-	if err := r.Decode(&req, "json"); err != nil || req.Code == "" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
-	}
-	codes, err := app.user.EnableTwoFactor(auser.ID, req.Code)
+	req, user, err := verifyTwoFactorPassword(r)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	return r.SendEnvelope(map[string]any{"recovery_codes": codes})
-}
-
-// handleRegenerateRecoveryCodes replaces the current user's recovery codes.
-func handleRegenerateRecoveryCodes(r *fastglue.Request) error {
-	app := r.Context.(*App)
-	auser := r.RequestCtx.UserValue("user").(amodels.User)
-	var req twoFactorCodeRequest
-	if err := r.Decode(&req, "json"); err != nil || req.Code == "" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
-	}
-	codes, err := app.user.RegenerateRecoveryCodes(auser.ID, req.Code)
+	codes, err := app.twoFactor.ConfirmSetup(user.ID, req.Code)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
+	app.lo.Info("two-factor authentication enabled", "user_id", user.ID)
+	r.RequestCtx.Response.Header.Set("Cache-Control", "no-store")
 	return r.SendEnvelope(map[string]any{"recovery_codes": codes})
 }
 
-// handleDisableTwoFactor turns two-factor off for the current user, who must give their
-// password and a code.
 func handleDisableTwoFactor(r *fastglue.Request) error {
 	app := r.Context.(*App)
-	auser := r.RequestCtx.UserValue("user").(amodels.User)
-	var req twoFactorCodeRequest
-	if err := r.Decode(&req, "json"); err != nil || req.Code == "" || req.Password == "" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
+	if app.requireTwoFactor.Load() {
+		return sendErrorEnvelope(r, envelope.NewError(envelope.PermissionError, app.i18n.T("twoFactor.requiredByAdmin"), nil))
 	}
-	if _, err := app.user.VerifyPassword(auser.Email, []byte(req.Password)); err != nil {
+	req, user, err := verifyTwoFactorPassword(r)
+	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	if err := app.user.VerifyTwoFactor(auser.ID, req.Code); err != nil {
+	if err := app.twoFactor.Disable(user.ID, req.Code); err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	if err := app.user.DisableTwoFactor(auser.ID); err != nil {
-		return sendErrorEnvelope(r, err)
-	}
+	app.lo.Info("two-factor authentication disabled", "user_id", user.ID)
 	return r.SendEnvelope(true)
 }
 
-// handleResetAgentTwoFactor lets an admin turn two-factor off for an agent who lost their
-// authenticator app and recovery codes.
-func handleResetAgentTwoFactor(r *fastglue.Request) error {
+func handleRegenerateTwoFactorCodes(r *fastglue.Request) error {
 	app := r.Context.(*App)
-	auser := r.RequestCtx.UserValue("user").(amodels.User)
+	req, user, err := verifyTwoFactorPassword(r)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	codes, err := app.twoFactor.RegenerateRecoveryCodes(user.ID, req.Code)
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	app.lo.Info("two-factor recovery codes regenerated", "user_id", user.ID)
+	r.RequestCtx.Response.Header.Set("Cache-Control", "no-store")
+	return r.SendEnvelope(map[string]any{"recovery_codes": codes})
+}
+
+// handleGetAgentTwoFactor returns whether an agent has two-factor authentication enabled.
+func handleGetAgentTwoFactor(r *fastglue.Request) error {
+	app := r.Context.(*App)
 	id, err := strconv.Atoi(r.RequestCtx.UserValue("id").(string))
 	if err != nil || id <= 0 {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.Ts("globals.messages.empty", "name", "{globals.terms.user} `id`"), nil, envelope.InputError)
 	}
-	if _, err := app.user.GetAgent(id, ""); err != nil {
+	status, err := app.twoFactor.Status(id)
+	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	if err := app.user.DisableTwoFactor(id); err != nil {
+	return r.SendEnvelope(map[string]bool{"enabled": status.Enabled})
+}
+
+// handleResetAgentTwoFactor removes an agent's authenticator and signs them out, for agents who lost their device and recovery codes.
+func handleResetAgentTwoFactor(r *fastglue.Request) error {
+	var (
+		app   = r.Context.(*App)
+		auser = r.RequestCtx.UserValue("user").(amodels.User)
+	)
+	id, err := strconv.Atoi(r.RequestCtx.UserValue("id").(string))
+	if err != nil || id <= 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.Ts("globals.messages.empty", "name", "{globals.terms.user} `id`"), nil, envelope.InputError)
+	}
+	agent, err := app.user.GetAgent(id, "")
+	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	app.lo.Info("two-factor reset by admin", "user_id", id, "admin_id", auser.ID)
+	if agent.Type != models.UserTypeAgent {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, app.i18n.Ts("globals.messages.notFound", "name", app.i18n.T("globals.terms.agent")), nil, envelope.NotFoundError)
+	}
+	if err := app.auth.DestroyUserSessions(r.RequestCtx, id); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	app.wsHub.KickUser(id)
+	if err := app.twoFactor.Reset(id); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	app.lo.Info("two-factor authentication reset by admin", "user_id", id, "admin_id", auser.ID)
 	return r.SendEnvelope(true)
+}
+
+// signOutAgentsWithoutTwoFactor ends the sessions of agents who have not enabled two-factor, so their next password sign-in asks them to set it up.
+func signOutAgentsWithoutTwoFactor(app *App, r *fastglue.Request) error {
+	ids, err := app.twoFactor.AgentIDsWithoutTwoFactor()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		app.wsHub.KickUser(id)
+		if err := app.auth.DestroyUserSessions(r.RequestCtx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyTwoFactorPassword(r *fastglue.Request) (twoFactorRequest, models.User, error) {
+	app := r.Context.(*App)
+	var req twoFactorRequest
+	var user models.User
+	if r.RequestCtx.UserValue("auth_method") != authMethodSession {
+		return req, user, envelope.NewError(envelope.PermissionError, app.i18n.T("twoFactor.sessionRequired"), nil)
+	}
+	if err := r.Decode(&req, "json"); err != nil {
+		return req, user, envelope.NewError(envelope.InputError, app.i18n.T("errors.parsingRequest"), nil)
+	}
+	current := r.RequestCtx.UserValue("user").(amodels.User)
+	user, err := app.user.VerifyPassword(current.Email, []byte(req.Password))
+	if err != nil {
+		return req, user, err
+	}
+	if user.ID != current.ID || !user.Enabled {
+		return req, user, envelope.NewError(envelope.PermissionError, app.i18n.T("twoFactor.sessionRequired"), nil)
+	}
+	return req, user, nil
+}
+
+// pendingLoginUser loads the agent behind the sign-in waiting for a two-factor step, rejecting it if the account changed since the password check.
+func pendingLoginUser(r *fastglue.Request) (models.User, error) {
+	app := r.Context.(*App)
+	pending, err := app.auth.PendingLogin(r)
+	if err != nil {
+		return models.User{}, err
+	}
+	if err := checkLocalLogin(app); err != nil {
+		return models.User{}, err
+	}
+	user, err := app.user.GetAgent(pending.UserID, "" /** email **/)
+	if err != nil {
+		return user, err
+	}
+	// A password changed after the password step ends the unfinished sign-in.
+	if !user.Enabled || user.Type != models.UserTypeAgent || credentialHash(user.Password.String) != pending.CredentialHash {
+		return user, envelope.NewError(envelope.UnauthorizedError, app.i18n.T("auth.oidcSessionExpired"), nil)
+	}
+	return user, nil
+}
+
+func credentialHash(password string) string {
+	sum := sha256.Sum256([]byte(password))
+	return hex.EncodeToString(sum[:])
 }

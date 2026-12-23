@@ -3,7 +3,8 @@
 export function formatChannelIdentity(identity) {
   if (!identity) return ''
   const id = identity.identifier || ''
-  if (identity.channel === 'whatsapp') return '+' + id
+  // WhatsApp identifies who hides their number by a user ID such as "CO.123".
+  if (identity.channel === 'whatsapp') return /^\d+$/.test(id) ? '+' + id : id
   if (identity.channel === 'api') return id.slice(id.indexOf(':') + 1)
   return id
 }

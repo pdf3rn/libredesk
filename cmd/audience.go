@@ -485,7 +485,7 @@ func importContactRow(app *App, row audience.ImportRow, attrTypes map[string]str
 			CustomAttributes: []byte(`{}`),
 		}
 		if row.WAID != "" {
-			id, err := app.user.UpsertContactByChannelIdentity("whatsapp", row.WAID, &contact)
+			id, err := app.user.UpsertChannelContact("whatsapp", row.WAID, &contact)
 			if err != nil {
 				return false, err
 			}

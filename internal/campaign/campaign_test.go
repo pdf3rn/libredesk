@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -129,11 +130,11 @@ func TestCampaignLifecycle(t *testing.T) {
 	eva := f.contact("Eva", "unknown", "34600000005")
 
 	c := f.draft(t, models.ConsentModeGranted)
-	reach, err := f.m.Reach(ctx, mustRules(t, f), models.ConsentModeGranted)
+	reach, err := f.m.Reach(ctx, mustRules(t, f), models.ConsentModeGranted, f.inbox)
 	if err != nil || reach != (models.Reach{Total: 5, WithWhatsApp: 4, Eligible: 1}) {
 		t.Fatalf("reach = %+v, err = %v", reach, err)
 	}
-	if reach, _ := f.m.Reach(ctx, mustRules(t, f), models.ConsentModeNotRevoked); reach.Eligible != 3 {
+	if reach, _ := f.m.Reach(ctx, mustRules(t, f), models.ConsentModeNotRevoked, f.inbox); reach.Eligible != 3 {
 		t.Errorf("not_revoked reach = %+v", reach)
 	}
 
@@ -303,4 +304,53 @@ func mustRules(t *testing.T, f *fixture) (r amodels.Rules) {
 		t.Fatal(err)
 	}
 	return s.Rules
+}
+
+// A campaign writes to the number in use, or to the user ID of whoever hides theirs. That ID only
+// works from the WhatsApp account that received it, and retired identities get nothing.
+func TestAudienceUsesActiveIdentities(t *testing.T) {
+	f := newFixture(t, "campaign_identities")
+	f.db.MustExec(`UPDATE inboxes SET config = '{"waba_id":"WABA-A"}' WHERE id = $1`, f.inbox)
+	identity := func(contactID int, identifier, account string, retired bool) {
+		f.get(`INSERT INTO contact_channel_identities (contact_id, channel, identifier, channel_account_ids, retired_at)
+			VALUES ($1, 'whatsapp', $2, CASE WHEN $3 = '' THEN '{}'::text[] ELSE ARRAY[$3] END, CASE WHEN $4 THEN NOW() END) RETURNING contact_id`,
+			contactID, identifier, account, retired)
+	}
+	moved := f.contact("Moved", "granted", "34600000002")
+	identity(moved, "34600000001", "", true)
+	retired := f.contact("Retired", "granted", "")
+	identity(retired, "34600000003", "", true)
+	hidden := f.contact("Hidden", "granted", "")
+	identity(hidden, "ES.abc", "WABA-A", false)
+	elsewhere := f.contact("Elsewhere", "granted", "")
+	identity(elsewhere, "ES.def", "WABA-B", false)
+	both := f.contact("Both", "granted", "34600000005")
+	identity(both, "ES.ghi", "WABA-A", false)
+
+	query, args, err := audienceSQL(mustRules(t, f), models.ConsentModeGranted, f.inbox, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		ContactID int    `db:"contact_id"`
+		WAID      string `db:"wa_id"`
+		Reason    string `db:"reason"`
+	}
+	if err := f.db.Select(&rows, query, args...); err != nil {
+		t.Fatal(err)
+	}
+	got := map[int]string{}
+	for _, r := range rows {
+		got[r.ContactID] = r.WAID
+		if (r.WAID == "") != (r.Reason == models.ReasonNoWhatsApp) {
+			t.Errorf("contact %d: %q with reason %q", r.ContactID, r.WAID, r.Reason)
+		}
+	}
+	want := map[int]string{moved: "34600000002", retired: "", hidden: "ES.abc", elsewhere: "", both: "34600000005"}
+	if len(rows) != len(want) || !maps.Equal(got, want) {
+		t.Fatalf("recipients = %v, want %v", got, want)
+	}
+	if reach, err := f.m.Reach(context.Background(), mustRules(t, f), models.ConsentModeGranted, f.inbox); err != nil || reach != (models.Reach{Total: 5, WithWhatsApp: 3, Eligible: 3}) {
+		t.Fatalf("reach = %+v, %v", reach, err)
+	}
 }

@@ -248,6 +248,12 @@ const routes = [
             name: 'account-quick-replies',
             component: () => import('@main/views/account/quick-replies/MyQuickReplies.vue'),
             meta: { titleKey: 'quickReply.mine' }
+          },
+          {
+            path: 'security',
+            name: 'account-security',
+            component: () => import('@main/views/account/security/SecurityView.vue'),
+            meta: { titleKey: 'globals.terms.security' }
           }
         ]
       },
@@ -605,6 +611,12 @@ const routes = [
                 meta: { titleKey: 'globals.messages.newTemplate' }
               }
             ]
+          },
+          {
+            path: 'two-factor',
+            name: 'admin-two-factor',
+            component: () => import('@main/views/admin/security/TwoFactorSettings.vue'),
+            meta: { titleKey: 'globals.terms.twoFactorAuthentication' }
           },
           {
             path: 'sso',

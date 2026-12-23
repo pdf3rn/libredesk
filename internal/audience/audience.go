@@ -295,7 +295,8 @@ func (m *Manager) CountMembers(ctx context.Context, rules models.Rules) (int, er
 const memberColumns = `u.id, u.created_at, u.first_name, COALESCE(u.last_name, '') AS last_name, u.email,
 	u.phone_number, u.phone_number_country_code, u.country, u.marketing_consent,
 	(SELECT ci.identifier FROM contact_channel_identities ci
-		WHERE ci.contact_id = u.id AND ci.channel = 'whatsapp' ORDER BY ci.id LIMIT 1) AS whatsapp,
+		WHERE ci.contact_id = u.id AND ci.channel = 'whatsapp' AND ci.retired_at IS NULL AND ci.identifier ~ '^[0-9]+$'
+		ORDER BY ci.valid_from DESC NULLS LAST, ci.id DESC LIMIT 1) AS whatsapp,
 	COALESCE((SELECT json_agg(t.name ORDER BY t.name) FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id
 		WHERE ct.contact_id = u.id), '[]') AS tags`
 

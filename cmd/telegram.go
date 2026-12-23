@@ -255,7 +255,7 @@ func upsertTelegramContact(app *App, chatID string, from *telegramChannel.User) 
 		FirstName: first,
 		LastName:  last,
 	}
-	id, err := app.user.UpsertContactByChannelIdentity(telegramChannel.ChannelTelegram, chatID, &contact)
+	id, err := app.user.UpsertChannelContact(telegramChannel.ChannelTelegram, chatID, &contact)
 	if err != nil {
 		return 0, err
 	}

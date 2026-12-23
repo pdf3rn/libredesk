@@ -49,6 +49,7 @@ const (
 	reloadTemplates_ = "templates"
 	reloadAuth_      = "auth"
 	reloadInbox_     = "inbox"
+	reloadSecurity_  = "security"
 )
 
 type liveChatEvent struct {
@@ -266,6 +267,8 @@ func reloadLocal(app *App, e reloadEvent) error {
 		return reloadAuthLocal(app)
 	case reloadInbox_:
 		return reloadInboxLocal(app, e.ID)
+	case reloadSecurity_:
+		return reloadSecurityLocal(app)
 	}
 	return nil
 }

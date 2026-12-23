@@ -95,7 +95,7 @@
                     {{ [r.first_name, r.last_name].filter(Boolean).join(' ') }}
                   </router-link>
                 </TableCell>
-                <TableCell class="tabular-nums">{{ r.wa_id ? '+' + r.wa_id : '–' }}</TableCell>
+                <TableCell class="tabular-nums">{{ /^\d+$/.test(r.wa_id) ? '+' + r.wa_id : r.wa_id || '–' }}</TableCell>
                 <TableCell>
                   <span class="text-sm">{{ $t(`campaign.state.${r.state}`) }}</span>
                   <Badge v-if="r.replied" variant="secondary" class="ml-1">{{ $t('campaign.stat.replied') }}</Badge>

@@ -109,6 +109,7 @@ type queries struct {
 	GetWebhookSecret   *sqlx.Stmt `query:"get-webhook-secret"`
 	GetActiveWebhooks  *sqlx.Stmt `query:"get-active-webhooks"`
 	GetWebhooksByEvent *sqlx.Stmt `query:"get-webhooks-by-event"`
+	HasWebhooksByEvent *sqlx.Stmt `query:"has-webhooks-by-event"`
 	InsertWebhook      *sqlx.Stmt `query:"insert-webhook"`
 	UpdateWebhook      *sqlx.Stmt `query:"update-webhook"`
 	DeleteWebhook      *sqlx.Stmt `query:"delete-webhook"`
@@ -359,6 +360,16 @@ func (m *Manager) Wake() {
 	case m.wake <- struct{}{}:
 	default:
 	}
+}
+
+// HasSubscribers reports whether an active webhook is subscribed to the event. A failed lookup reports true so the event is still sent.
+func (m *Manager) HasSubscribers(event models.WebhookEvent) bool {
+	var subscribed bool
+	if err := m.q.HasWebhooksByEvent.Get(&subscribed, string(event)); err != nil {
+		m.lo.Error("error checking webhook subscribers", "event", event, "error", err)
+		return true
+	}
+	return subscribed
 }
 
 // Run starts the dispatcher, the delivery workers and the cleanup of old deliveries. It returns at once.

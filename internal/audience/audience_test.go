@@ -264,3 +264,30 @@ func isType(err error, typ string) bool {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Retired WhatsApp identities do not count, and a user ID is not shown as a phone number.
+func TestSegmentIgnoresRetiredIdentities(t *testing.T) {
+	m, get := newTestManager(t, "audience_identities")
+	add := func(name, identifier string, retired bool) int {
+		id := get(`INSERT INTO users (type, first_name) VALUES ('contact', $1) RETURNING id`, name)
+		get(`INSERT INTO contact_channel_identities (contact_id, channel, identifier, retired_at) VALUES ($1, 'whatsapp', $2, CASE WHEN $3 THEN NOW() END) RETURNING id`, id, identifier, retired)
+		return id
+	}
+	phone := add("Phone", "34600112233", false)
+	add("Retired", "34600112244", true)
+	hidden := add("Hidden", "ES.abc", false)
+
+	rules := models.Rules{Match: "all", Conditions: []models.Condition{cond("channel", "has", "", "whatsapp")}}
+	if ids := memberIDs(t, m, rules); !sameIDs(ids, []int{phone, hidden}) {
+		t.Fatalf("members = %v", ids)
+	}
+	members, _, err := m.ListMembers(context.Background(), models.Rules{Match: "all"}, 1, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mb := range members {
+		if want := map[int]string{phone: "34600112233"}[mb.ID]; mb.WhatsApp.String != want {
+			t.Errorf("contact %d shows WhatsApp %q, want %q", mb.ID, mb.WhatsApp.String, want)
+		}
+	}
+}

@@ -268,7 +268,8 @@ const loadReach = useDebounceFn(async () => {
   try {
     const { data } = await api.getCampaignReach({
       segment_id: Number(form.value.segment_id),
-      consent_mode: form.value.consent_mode
+      consent_mode: form.value.consent_mode,
+      inbox_id: Number(form.value.inbox_id) || 0
     })
     reach.value = data.data
   } catch (error) {
@@ -293,7 +294,7 @@ watch(
   }
 )
 watch(
-  () => [form.value.segment_id, form.value.consent_mode],
+  () => [form.value.segment_id, form.value.consent_mode, form.value.inbox_id],
   () => {
     reach.value = null
     loadReach()

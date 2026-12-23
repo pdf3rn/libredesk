@@ -138,14 +138,15 @@ Además de los tests (dos hubs y dos inboxes de chat en vivo sobre un Redis simu
 
 ### Verificación en dos pasos (2FA)
 
-Cada agente puede activarla en **Cuenta > Perfil**: escanea un QR con una app de autenticación (Google Authenticator, 1Password, Authy...) y confirma un código. Recibe **10 códigos de recuperación** de un solo uso, que solo se muestran una vez (se pueden copiar o descargar y regenerar más tarde).
+Es la de libredesk original, que sustituyó a la nuestra en la fusión del 23 de diciembre. Cada agente puede activarla en **Cuenta > Seguridad**: escanea un QR con una app de autenticación (Google Authenticator, 1Password, Authy...) y confirma un código. Recibe **10 códigos de recuperación** de un solo uso, que solo se muestran una vez (se pueden descargar y regenerar más tarde).
 
-- Al entrar con contraseña, se pide el código de la app o un código de recuperación. El paso intermedio caduca a los 5 minutos o tras 5 códigos erróneos.
-- Cada código de la app solo vale una vez, aunque lleguen varias peticiones a la vez.
+- Al entrar con contraseña, se pide el código de la app o un código de recuperación. Cada código de la app solo vale una vez.
+- Un administrador puede **exigirla a todos los agentes** en los ajustes de seguridad: quien no la tenga la configura al iniciar sesión.
 - El secreto se guarda cifrado con `app.encryption_key`; los códigos de recuperación, como hash SHA-256.
 - Desactivarla pide contraseña y código. Un administrador (permiso `users:manage`) puede restablecerla desde la ficha del agente si este pierde el móvil y los códigos.
 - El inicio de sesión con OIDC no pide 2FA: eso lo gestiona el proveedor de identidad. Las API keys tampoco, porque son una credencial aparte.
-- Migración `v2.10.0-rc.3.4` (tablas `user_two_factor` y `user_recovery_codes`).
+- El bloqueo de cuenta por intentos fallidos (ver más abajo) también cuenta los códigos erróneos.
+- Migraciones: `v2.10.0-rc.3.21` elimina las tablas de nuestra versión anterior y `v2.11.0-rc.2` crea la nueva `user_two_factor`. Quien tuviera el 2FA antiguo activado debe configurarlo de nuevo.
 
 ### Fusión de contactos
 
@@ -297,12 +298,10 @@ Dos canales nuevos (Admin > Canales > Buzones > Nuevo > Messenger / Instagram) s
 - **Seguridad de la cuenta** (`api/accountSecurity.cy.js`):
   - bloqueo tras contraseñas erróneas, también para la contraseña correcta;
   - el bloqueo es por cuenta;
-  - activar 2FA;
-  - inicio de sesión en dos pasos;
-  - bloqueo tras códigos erróneos;
+  - bloqueo tras códigos 2FA erróneos, también en el paso de la contraseña (el resto del 2FA lo prueba `ui/twoFactor.cy.js`);
   - el administrador puede desactivar el 2FA de un agente.
 
-  Los códigos TOTP los genera la tarea `totp` de `cypress.config.js`.
+  Los códigos TOTP los genera la tarea `totpCode` de `cypress.config.js`.
 - **Mapa de calor** (`api/reportsHeatmap.cy.js`):
   - rango de días;
   - conversaciones y resoluciones de un buzón;

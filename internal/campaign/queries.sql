@@ -63,7 +63,7 @@ WHERE status = 'scheduled' AND scheduled_at <= now()
 RETURNING id;
 
 -- name: get-campaigns-without-audience
-SELECT c.id, s.rules, c.consent_mode
+SELECT c.id, s.rules, c.consent_mode, c.inbox_id
 FROM campaigns c LEFT JOIN contact_segments s ON s.id = c.segment_id
 WHERE c.status = 'running' AND NOT c.audience_ready;
 

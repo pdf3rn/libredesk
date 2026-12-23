@@ -169,7 +169,7 @@ func (b *sqlBuilder) conditionSQL(c models.Condition) string {
 		case "phone":
 			s = "(COALESCE(u.phone_number, '') <> '')"
 		default:
-			s = "EXISTS (SELECT 1 FROM contact_channel_identities ci WHERE ci.contact_id = u.id AND ci.channel = " + b.arg(v) + "::channels)"
+			s = "EXISTS (SELECT 1 FROM contact_channel_identities ci WHERE ci.contact_id = u.id AND ci.channel = " + b.arg(v) + "::channels AND ci.retired_at IS NULL)"
 		}
 		return not(c.Op == "not_has", s)
 	case "consent":

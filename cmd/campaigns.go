@@ -15,6 +15,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/campaign"
 	cpmodels "github.com/abhinavxd/libredesk/internal/campaign/models"
 	"github.com/abhinavxd/libredesk/internal/envelope"
+	"github.com/abhinavxd/libredesk/internal/whatsapp"
 	wtmodels "github.com/abhinavxd/libredesk/internal/whatsapp/template/models"
 	"github.com/volatiletech/null/v9"
 	"github.com/zerodha/fastglue"
@@ -180,6 +181,7 @@ func handleCampaignReach(r *fastglue.Request) error {
 		req struct {
 			SegmentID   int    `json:"segment_id"`
 			ConsentMode string `json:"consent_mode"`
+			InboxID     int    `json:"inbox_id"`
 		}
 	)
 	if err := r.Decode(&req, "json"); err != nil || req.SegmentID <= 0 {
@@ -189,7 +191,7 @@ func handleCampaignReach(r *fastglue.Request) error {
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	reach, err := app.campaign.Reach(context.Background(), s.Rules, req.ConsentMode)
+	reach, err := app.campaign.Reach(context.Background(), s.Rules, req.ConsentMode, req.InboxID)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
@@ -232,9 +234,9 @@ func handleExportCampaign(r *fastglue.Request) error {
 	_ = w.Write([]string{"contact_id", "first_name", "last_name", "whatsapp", "state", "reason", "sent_at", "delivered_at", "read_at", "replied", "conversation_uuid"})
 	err = app.campaign.EachRecipient(context.Background(), c.ID, func(batch []cpmodels.Recipient) error {
 		for _, rc := range batch {
-			wa := ""
-			if rc.WAID != "" {
-				wa = "+" + rc.WAID
+			wa := rc.WAID
+			if wa != "" && !whatsapp.IsBSUID(wa) {
+				wa = "+" + wa
 			}
 			sentAt := ""
 			if rc.SentAt.Valid {

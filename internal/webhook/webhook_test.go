@@ -358,6 +358,24 @@ func TestARetryIsDroppedWhenTheWebhookWasEdited(t *testing.T) {
 	}
 }
 
+func TestOnlyActiveWebhooksForTheEventCountAsSubscribers(t *testing.T) {
+	m := newManager(t, testutil.NewDB(t, "webhook_delivery"), managerOpts{})
+	webhook := createWebhook(t, m, "http://127.0.0.1:1")
+
+	if !m.HasSubscribers(models.EventConversationCreated) {
+		t.Fatal("an active webhook for the event was not counted")
+	}
+	if m.HasSubscribers(models.EventMessageCreated) {
+		t.Fatal("a webhook for another event was counted")
+	}
+	if _, err := m.Toggle(webhook.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m.HasSubscribers(models.EventConversationCreated) {
+		t.Fatal("an inactive webhook was counted")
+	}
+}
+
 func TestDeliveriesOfADisabledWebhookAreCancelled(t *testing.T) {
 	receiver := newRecordingReceiver()
 	server := httptest.NewServer(receiver)

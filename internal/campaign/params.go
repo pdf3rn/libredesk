@@ -149,7 +149,8 @@ func variableValue(name string, c models.Contact, attrs map[string]any) string {
 	case "email":
 		return c.Email
 	case "phone":
-		if c.WAID == "" {
+		// A contact who hides their number is known by a WhatsApp user ID instead.
+		if !looksLikePhone(c.WAID) {
 			return ""
 		}
 		return "+" + c.WAID

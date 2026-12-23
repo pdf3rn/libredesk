@@ -330,7 +330,7 @@ func upsertTikTokContact(app *App, conversationID, displayName string) (int, err
 		first = tiktokDefaultContactName
 	}
 	contact := umodels.User{Type: umodels.UserTypeContact, FirstName: first}
-	id, err := app.user.UpsertContactByChannelIdentity(inbox.ChannelTikTok, conversationID, &contact)
+	id, err := app.user.UpsertChannelContact(inbox.ChannelTikTok, conversationID, &contact)
 	if err != nil {
 		return 0, err
 	}

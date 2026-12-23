@@ -81,6 +81,10 @@
         {{ conversation.contact.external_user_id }}
       </span>
     </div>
+    <div v-if="conversation?.contact?.meta?.whatsapp_username" class="flex gap-2 items-center sidebar-value break-all">
+      <WhatsAppIcon class="size-4 text-muted-foreground flex-shrink-0" />
+      @{{ conversation.contact.meta.whatsapp_username }}
+    </div>
     <div
       v-for="identity in conversation?.contact?.channel_identities"
       :key="identity.channel + identity.identifier"
