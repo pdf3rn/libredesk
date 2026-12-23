@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -105,7 +106,7 @@ func (i *Importer) Submit(namespace string, fn func() error) error {
 	return nil
 }
 
-// GetStatus returns the status of an import job.
+// GetStatus returns a copy of the status of an import job, as the job keeps writing to its own.
 func (i *Importer) GetStatus(namespace string) (*Job, error) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
@@ -116,7 +117,9 @@ func (i *Importer) GetStatus(namespace string) (*Job, error) {
 			i.i18n.T("validation.notFoundImport"), nil)
 	}
 
-	return status, nil
+	out := *status
+	out.Logs = slices.Clone(status.Logs)
+	return &out, nil
 }
 
 // AddLog appends a log message to the job status.
