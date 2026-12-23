@@ -31,7 +31,8 @@ var efs embed.FS
 
 const (
 	// ModeWaitingCustomer resolves only conversations whose last message came from our side: an
-	// agent, the API, a bot or an automatic reply.
+	// agent, the API, a bot or an automatic reply. A bot's last reply no longer counts once the bot has
+	// handed the conversation to a person.
 	ModeWaitingCustomer = "waiting_customer"
 	// ModeAnyInactive resolves any conversation nobody has written in, whoever wrote last.
 	ModeAnyInactive = "any_inactive"

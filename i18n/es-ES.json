@@ -320,7 +320,7 @@
   "admin.autoResolve.mode.anyInactive": "Cualquier chat inactivo",
   "admin.autoResolve.mode.anyInactiveHelp": "Nadie ha escrito en ese tiempo, sea quien sea el último que escribió. También se resuelven chats con una pregunta del cliente sin responder.",
   "admin.autoResolve.mode.waitingCustomer": "Esperando al cliente",
-  "admin.autoResolve.mode.waitingCustomerHelp": "El último mensaje lo enviaste tú (tu equipo, la API, un bot o una respuesta automática) y el cliente no ha contestado. Un chat con una pregunta del cliente sin responder nunca se resuelve.",
+  "admin.autoResolve.mode.waitingCustomerHelp": "El último mensaje lo enviaste tú (tu equipo, la API, un bot o una respuesta automática) y el cliente no ha contestado. Un chat con una pregunta del cliente sin responder nunca se resuelve, ni uno que un asistente de IA pasó a una persona.",
   "admin.autoResolve.noteRequired": "Escribe el texto de la nota o desactívala.",
   "admin.autoResolve.noteTooLong": "La nota no puede pasar de {max} caracteres.",
   "admin.autoResolve.off": "Desactivado",

@@ -189,6 +189,35 @@ func TestWaitingCustomerNeverResolvesAnUnansweredQuestion(t *testing.T) {
 	}
 }
 
+func TestWaitingCustomerKeepsWhatABotHandedOff(t *testing.T) {
+	f := newFixture(t, "auto_resolve_bot_handoff")
+	f.save(t, Config{Enabled: true})
+	var botID int
+	if err := f.db.Get(&botID, `INSERT INTO users (type, email, first_name, last_name) VALUES ('ai_assistant', 'bot@example.com', 'Bot', '') RETURNING id`); err != nil {
+		t.Fatal(err)
+	}
+	// wroteLast sets who sent the last visible message and who holds the conversation now.
+	wroteLast := func(uuid string, senderID int, assignedID any) {
+		f.db.MustExec(`UPDATE conversations SET last_interaction_sender_id = $2, assigned_user_id = $3 WHERE uuid = $1`, uuid, senderID, assignedID)
+	}
+	handedToTeam := f.conversation(t, "agent", 25)
+	wroteLast(handedToTeam, botID, nil)
+	handedToAgent := f.conversation(t, "agent", 25)
+	wroteLast(handedToAgent, botID, f.agentID)
+	botWaits := f.conversation(t, "agent", 25)
+	wroteLast(botWaits, botID, botID)
+	agentWaits := f.conversation(t, "agent", 25)
+	wroteLast(agentWaits, f.agentID, f.agentID)
+
+	f.resolve(t)
+	slices.Sort(f.convs.resolved)
+	want := []string{botWaits, agentWaits}
+	slices.Sort(want)
+	if !slices.Equal(f.convs.resolved, want) {
+		t.Fatalf("resolved %v, want only the ones still waiting on the customer %v", f.convs.resolved, want)
+	}
+}
+
 func TestAnyInactiveResolvesWhoeverWroteLast(t *testing.T) {
 	f := newFixture(t, "auto_resolve_any")
 	f.save(t, Config{Enabled: true, Mode: ModeAnyInactive, AfterMinutes: 60, SendCSAT: true})
