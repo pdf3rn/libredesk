@@ -1,5 +1,5 @@
 <template>
-  <form @submit="onSubmit" novalidate class="space-y-6 w-full">
+  <form ref="formEl" @submit="onSubmit" novalidate class="space-y-6 w-full">
     <Tabs v-model="activeTab" class="w-full">
       <AdminToolbar>
         <template #left>
@@ -1708,6 +1708,21 @@ const openSection = (section) => {
   activeTab.value = SECTION_TAB[section]
   activeSection.value = section
 }
+const formEl = ref(null)
+
+// The save button sits below the sections, so an invalid field can be far out of view.
+const revealInvalidField = async () => {
+  await nextTick()
+  const field = [...(formEl.value?.querySelectorAll('[aria-invalid="true"]') || [])].find(
+    (el) => el.getClientRects().length
+  )
+  if (!field) return
+  // The section is still opening: its fields reach their place when the animation ends.
+  const opening = field.closest('[role="region"]')?.getAnimations?.() || []
+  await Promise.allSettled(opening.map((animation) => animation.finished))
+  field.focus({ preventScroll: true })
+  field.scrollIntoView({ block: 'center' })
+}
 const selectedUserTab = ref('visitors')
 const homeApps = ref([])
 const prechatConfig = ref({
@@ -2172,7 +2187,9 @@ const onSubmit = form.handleSubmit(
     if (firstKey.startsWith('config.campaign')) {
       showCampaignErrors.value = true
       nextTick(() => campaignsRef.value?.showInvalidField(firstKey))
+      return
     }
+    revealInvalidField()
   }
 )
 

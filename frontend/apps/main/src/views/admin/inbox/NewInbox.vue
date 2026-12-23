@@ -93,7 +93,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { inject, ref, onMounted, watch } from 'vue'
 import { Button } from '@shared-ui/components/ui/button'
 import { useRouter } from 'vue-router'
 import { CustomBreadcrumb } from '@shared-ui/components/ui/breadcrumb/index.js'
@@ -125,6 +125,7 @@ const isLoading = ref(false)
 const availableLanguages = ref([])
 const currentStep = ref(1)
 const selectedChannel = ref(null)
+watch(currentStep, inject('adminScrollToTop', () => {}), { flush: 'post' })
 const router = useRouter()
 const breadcrumbLinks = [
   { path: 'inbox-list', label: t('globals.terms.inbox', 2) },

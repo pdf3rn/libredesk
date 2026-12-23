@@ -422,9 +422,9 @@ Cypress.Commands.add('openInboxSection', (section) => {
   cy.inboxSection(section).find('[role="region"]').should('be.visible')
 })
 
-// Branding and launcher both carry this switch, only the open section's one is visible.
+// Branding and launcher both carry this switch, so this looks in the open section.
 Cypress.Commands.add('editBrandingTheme', (label) =>
-  cy.get('form').find('[role="tab"]').filter(':visible').contains(label).click()
+  cy.get('form').find('[role="region"][data-state="open"]').contains('[role="tab"]', label).click()
 )
 
 // Match the switch by its accessible label even when the title includes a help button.

@@ -67,7 +67,7 @@ describe('InboxAIFallback', () => {
     minutes.value = '5'
     minutes.dispatchEvent(new Event('input'))
     await settle()
-    root.querySelector('form').dispatchEvent(new Event('submit'))
+    root.querySelector('[data-testid=ai-fallback-save]').click()
     await settle()
     expect(saveConfig).toHaveBeenCalledWith(7, expect.objectContaining({ after_minutes: 5, assistant_id: 3, enabled: true }))
     expect(emit).toHaveBeenCalledWith(expect.anything(), { description: 'globals.messages.savedSuccessfully' })
@@ -76,7 +76,7 @@ describe('InboxAIFallback', () => {
   it('shows the server error', async () => {
     await mount()
     saveConfig.mockRejectedValue({ message: 'Elige un asistente de IA activo.' })
-    root.querySelector('form').dispatchEvent(new Event('submit'))
+    root.querySelector('[data-testid=ai-fallback-save]').click()
     await settle()
     expect(emit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ variant: 'destructive', description: 'Elige un asistente de IA activo.' }))
   })
@@ -93,7 +93,7 @@ describe('InboxAIFallback', () => {
     expect(root.querySelector('[data-testid=ai-fallback-immediate-help]')).not.toBeNull()
 
     saveConfig.mockResolvedValue({ data: { data: { ...stored, after_minutes: 0 } } })
-    root.querySelector('form').dispatchEvent(new Event('submit'))
+    root.querySelector('[data-testid=ai-fallback-save]').click()
     await settle()
     expect(saveConfig).toHaveBeenCalledWith(7, expect.objectContaining({ after_minutes: 0 }))
   })
@@ -105,7 +105,7 @@ describe('InboxAIFallback', () => {
     minutes.dispatchEvent(new Event('input'))
     await settle()
     expect(root.querySelector('[data-testid=ai-fallback-minutes]')).not.toBeNull()
-    root.querySelector('form').dispatchEvent(new Event('submit'))
+    root.querySelector('[data-testid=ai-fallback-save]').click()
     await settle()
     expect(saveConfig).not.toHaveBeenCalled()
     expect(emit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ variant: 'destructive', description: 'admin.inbox.aiFallback.invalidMinutes:{"min":1,"max":1440}' }))

@@ -126,7 +126,7 @@ describe('Live chat inbox form layout', () => {
       .contains('[role="tab"]', /^\s*Setup\s*$/)
       .should('have.attr', 'data-state', 'active')
     sectionTrigger('Security').should('have.attr', 'aria-expanded', 'true')
-    cy.get('input[name="config.session_duration"]').should('be.visible')
+    cy.get('input[name="config.session_duration"]').should('be.visible').and('be.focused')
     cy.get('@updateInbox.all').should('have.length', 0)
   })
 

@@ -223,7 +223,7 @@ describe('Composer drafts', () => {
     } } })
     cy.intercept('GET', `**/api/v1/conversations/${uuid}/messages*`, { body: { data: { results: [], total: 0, page: 1, total_pages: 0 } } })
     cy.intercept('GET', '**/api/v1/macros/search*', { body: { data: [{ id: 501, name: 'Draft test macro', actions: [], has_message_content: true }] } }).as('macros')
-    cy.intercept('GET', '**/api/v1/macros/501', { body: { data: { id: 501, message_content: '<p>Macro target text</p>' } } })
+    cy.intercept('POST', '**/api/v1/macros/501/render', { body: { data: { content: '<p>Macro target text</p>', attachments: [], missing: [], unknown: [] } } })
     visitDraft('email', emailDraft, `/inboxes/all/conversation/${uuid}`)
     const applyMacro = (view) => {
       cy.get('body').trigger('keydown', { key: 'm', code: 'KeyM', ctrlKey: true })

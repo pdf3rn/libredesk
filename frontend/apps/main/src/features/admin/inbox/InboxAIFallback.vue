@@ -6,7 +6,8 @@
     </div>
 
     <div v-if="loading" class="text-sm text-muted-foreground">{{ $t('globals.terms.loading') }}</div>
-    <form v-else class="space-y-4" @submit.prevent="save">
+    <!-- Not a form: the inbox form above is the only one on the page. -->
+    <div v-else class="space-y-4">
       <div class="flex items-center justify-between gap-4">
         <Label :for="ids.enabled">{{ $t('admin.inbox.aiFallback.enabled') }}</Label>
         <Switch :id="ids.enabled" v-model:checked="config.enabled" data-testid="ai-fallback-enabled" />
@@ -56,6 +57,7 @@
             min="1"
             max="1440"
             data-testid="ai-fallback-minutes"
+            @keydown.enter.prevent="save"
           />
           <p class="text-xs text-muted-foreground">{{ $t('admin.inbox.aiFallback.afterMinutesHelp') }}</p>
         </div>
@@ -90,10 +92,10 @@
         </div>
       </div>
 
-      <Button type="submit" size="sm" :disabled="saving" data-testid="ai-fallback-save">
+      <Button type="button" size="sm" :disabled="saving" data-testid="ai-fallback-save" @click="save">
         {{ $t('globals.messages.save') }}
       </Button>
-    </form>
+    </div>
   </section>
 </template>
 

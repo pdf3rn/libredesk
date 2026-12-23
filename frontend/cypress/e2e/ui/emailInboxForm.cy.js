@@ -118,7 +118,7 @@ describe('Email inbox form', () => {
     cy.get('form button[type="submit"]').should('not.be.visible')
     cy.contains('button', 'Configure IMAP and SMTP manually').focus()
     cy.focused().type(' ')
-    field('name').should('be.visible')
+    field('name').scrollIntoView().should('be.visible')
     field('imap.host').should('have.length', 1).and('be.visible')
     field('smtp.host').scrollIntoView().should('have.length', 1).and('be.visible')
     field('reply_to').should('not.be.visible')
