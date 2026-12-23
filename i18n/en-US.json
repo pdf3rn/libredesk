@@ -320,7 +320,7 @@
   "admin.autoResolve.mode.anyInactive": "Any inactive conversation",
   "admin.autoResolve.mode.anyInactiveHelp": "Nobody has written in that time, whoever wrote last. Conversations with an unanswered customer question are resolved too.",
   "admin.autoResolve.mode.waitingCustomer": "Waiting for the customer",
-  "admin.autoResolve.mode.waitingCustomerHelp": "Your side sent the last message (your team, the API, a bot or an automatic reply) and the customer has not answered. A conversation with an unanswered customer question is never resolved.",
+  "admin.autoResolve.mode.waitingCustomerHelp": "Your side sent the last message (your team, the API, a bot or an automatic reply) and the customer has not answered. A conversation with an unanswered customer question is never resolved, and neither is one an AI assistant handed to a person.",
   "admin.autoResolve.noteRequired": "Write the note's text or turn the note off.",
   "admin.autoResolve.noteTooLong": "The note cannot be longer than {max} characters.",
   "admin.autoResolve.off": "Off",
