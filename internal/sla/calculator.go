@@ -158,7 +158,7 @@ func isWithinBusinessHours(hours models.BusinessHours, timezone string, at time.
 	// A shift can start the previous evening even when today has no scheduled hours.
 	for _, date := range []time.Time{at, previous} {
 		day, ok := schedule[date.Weekday().String()]
-		if !ok || (date == previous && previousHoliday) {
+		if !ok || (date.Equal(previous) && previousHoliday) {
 			continue
 		}
 		open, err := parseTime(date, day.Open, loc)

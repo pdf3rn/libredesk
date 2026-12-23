@@ -718,8 +718,8 @@ func (m *Manager) mergeCaptchaKeys(current, update json.RawMessage) (json.RawMes
 	previous, _ := currentCfg["captcha_provider"].(string)
 	secret, _ := updateCfg["captcha_secret_key"].(string)
 	masked := strings.Contains(secret, stringutil.PasswordDummy)
-	switch {
-	case provider == previous:
+	switch provider {
+	case previous:
 		if !masked {
 			return update, nil
 		}
@@ -728,7 +728,7 @@ func (m *Manager) mergeCaptchaKeys(current, update json.RawMessage) (json.RawMes
 			return nil, envelope.NewError(envelope.InputError, m.i18n.T("admin.inbox.livechat.captcha.keysRequired"), nil)
 		}
 		updateCfg["captcha_secret_key"] = stored
-	case provider == "" || provider == "none":
+	case "", "none":
 		delete(updateCfg, "captcha_site_key")
 		delete(updateCfg, "captcha_secret_key")
 	default:
