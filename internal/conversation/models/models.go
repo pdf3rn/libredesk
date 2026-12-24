@@ -39,6 +39,10 @@ var (
 	SenderTypeAgent   = "agent"
 	SenderTypeContact = "contact"
 
+	// MetaWhatsAppSender holds the phone, BSUID and parent BSUID that Meta sent with an inbound
+	// WhatsApp message, so the identities of who wrote it are kept after contacts are merged.
+	MetaWhatsAppSender = "wa_sender_identities"
+
 	MentionTypeAgent = "agent"
 	MentionTypeTeam  = "team"
 

@@ -464,6 +464,10 @@ func buildInboundMeta(app *App, m whatsapp.ParsedMessage) json.RawMessage {
 	if m.Type == "unsupported" {
 		patch["wa_unsupported"] = true
 	}
+	// Meta sends these together in one signed message, so they belong to the person who wrote it.
+	if ids := whatsAppSenderIdentities(m); len(ids) > 0 {
+		patch[cmodels.MetaWhatsAppSender] = ids
+	}
 
 	if len(patch) == 0 {
 		return nil

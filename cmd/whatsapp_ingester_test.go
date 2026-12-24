@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/whatsapp"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -163,10 +165,20 @@ func TestLockSenderReleasesEntries(t *testing.T) {
 func TestBuildInboundMeta(t *testing.T) {
 	app, _ := testIngesterApp(t)
 
-	if got := buildInboundMeta(app, parsedMessage("text")); got != nil {
-		t.Fatalf("expected no meta for an ordinary message, got %s", got)
+	if got := buildInboundMeta(app, whatsapp.ParsedMessage{ID: "wamid.X", Type: "text"}); got != nil {
+		t.Fatalf("expected no meta for a message without a sender, got %s", got)
 	}
-	got := buildInboundMeta(app, parsedMessage("unsupported"))
+	msg := parsedMessage("text")
+	msg.FromUserID = "PY.2067371210593732"
+	got := buildInboundMeta(app, msg)
+	var sender map[string][]string
+	if err := json.Unmarshal(got, &sender); err != nil {
+		t.Fatalf("unmarshal meta: %v", err)
+	}
+	if want := []string{"919876543210", "PY.2067371210593732"}; !slices.Equal(sender[cmodels.MetaWhatsAppSender], want) {
+		t.Fatalf("sender identities %v, want %v", sender[cmodels.MetaWhatsAppSender], want)
+	}
+	got = buildInboundMeta(app, parsedMessage("unsupported"))
 	var out map[string]any
 	if err := json.Unmarshal(got, &out); err != nil {
 		t.Fatalf("unmarshal meta: %v", err)

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,8 @@ const (
 	// botHistoryMessages is how many recent public messages a bot receives for context.
 	botHistoryMessages = 20
 	defaultBotTimeout  = 15 * time.Second
+	// whatsappChannel matches the WhatsApp inbox channel name.
+	whatsappChannel = "whatsapp"
 )
 
 // botRetryDelays are the waits between attempts to reach a bot. Replaced in tests.
@@ -77,13 +80,20 @@ type botContact struct {
 	// ChannelIdentity is who the channel says wrote: the WhatsApp number, the Telegram chat, the
 	// Messenger or Instagram sender, or the API channel identifier. It comes from the channel, not from
 	// what the contact or an agent typed, so a bot can rely on it to identify the customer. Null when
-	// the conversation's channel has none or the contact has more than one there.
+	// the conversation's channel has none, or the contact has more than one there and the message
+	// does not say which of them wrote it.
 	ChannelIdentity *botChannelIdentity `json:"channel_identity"`
 }
 
 type botChannelIdentity struct {
-	Channel    string `json:"channel"`
-	Identifier string `json:"identifier"`
+	Channel string `json:"channel"`
+	// Identifier is set when exactly one identity wrote: the contact has only one on this channel,
+	// or the message names only one of theirs.
+	Identifier string `json:"identifier,omitempty"`
+	// Identifiers lists every identity of the contact on this channel that wrote this message. On
+	// WhatsApp that is the phone number and the BSUIDs Meta sent with it, never identities that came
+	// from merging another contact.
+	Identifiers []string `json:"identifiers"`
 }
 
 type botMessage struct {
@@ -236,7 +246,7 @@ func (m *Manager) botPayload(conv cmodels.Conversation, assistant models.Assista
 		if err != nil {
 			m.lo.Error("error fetching channel identities for bot payload", "conversation_uuid", conv.UUID, "error", err)
 		} else {
-			p.Contact.ChannelIdentity = channelIdentity(conv.InboxChannel, conv.InboxID, ids)
+			p.Contact.ChannelIdentity = channelIdentity(conv.InboxChannel, conv.InboxID, ids, messageSenderIdentities(conv.InboxChannel, *inbound))
 		}
 	}
 	start := max(len(msgs)-botHistoryMessages, 0)
@@ -249,10 +259,11 @@ func (m *Manager) botPayload(conv cmodels.Conversation, assistant models.Assista
 	return p
 }
 
-// channelIdentity picks the contact's identity on the conversation's channel. API channel identifiers
-// are namespaced by inbox, so only this inbox's count and its prefix is removed. More than one
-// candidate gives none: a bot must not have to guess who wrote.
-func channelIdentity(channel string, inboxID int, ids []umodels.ChannelIdentity) *botChannelIdentity {
+// channelIdentity picks the contact's identities on the conversation's channel. API channel identifiers
+// are namespaced by inbox, so only this inbox's count and its prefix is removed. With more than one
+// candidate, only those the message says wrote it are kept, so a bot never has to guess who wrote:
+// after a merge the contact can hold another person's identities.
+func channelIdentity(channel string, inboxID int, ids []umodels.ChannelIdentity, sender []string) *botChannelIdentity {
 	var found []string
 	prefix := apichannel.IdentityPrefix(inboxID)
 	for _, id := range ids {
@@ -271,10 +282,41 @@ func channelIdentity(channel string, inboxID int, ids []umodels.ChannelIdentity)
 			found = append(found, identifier)
 		}
 	}
-	if len(found) != 1 {
+	if len(found) == 1 {
+		return &botChannelIdentity{Channel: channel, Identifier: found[0], Identifiers: found}
+	}
+	var wrote []string
+	for _, id := range sender {
+		if slices.Contains(found, id) && !slices.Contains(wrote, id) {
+			wrote = append(wrote, id)
+		}
+	}
+	if len(wrote) == 0 {
 		return nil
 	}
-	return &botChannelIdentity{Channel: channel, Identifier: found[0]}
+	out := &botChannelIdentity{Channel: channel, Identifiers: wrote}
+	if len(wrote) == 1 {
+		out.Identifier = wrote[0]
+	}
+	return out
+}
+
+// messageSenderIdentities returns the identities the channel recorded on an inbound message as its
+// author. Only WhatsApp records them for now; other channels have one identity per contact. The
+// channel comes from the conversation, since messages are read without it.
+func messageSenderIdentities(channel string, msg cmodels.Message) []string {
+	if channel != whatsappChannel || msg.Type != cmodels.MessageIncoming || len(msg.Meta) == 0 {
+		return nil
+	}
+	var meta map[string]json.RawMessage
+	if err := json.Unmarshal(msg.Meta, &meta); err != nil {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal(meta[cmodels.MetaWhatsAppSender], &ids); err != nil {
+		return nil
+	}
+	return ids
 }
 
 func (m *Manager) botMessage(msg cmodels.Message, contactID int) botMessage {
