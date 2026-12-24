@@ -3,9 +3,11 @@ package aiagent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -236,29 +238,59 @@ func TestChannelIdentityComesFromTheConversationChannel(t *testing.T) {
 		{Channel: "api", Identifier: "8:web-marta"},
 		{Channel: "api", Identifier: "9:other-system"},
 	}
+	merged := append(slices.Clone(ids),
+		umodels.ChannelIdentity{Channel: "whatsapp", Identifier: "PY.2067371210593732"},
+		umodels.ChannelIdentity{Channel: "whatsapp", Identifier: "34600000002"})
 	tests := []struct {
+		name    string
 		channel string
 		inbox   int
 		ids     []umodels.ChannelIdentity
+		sender  []string
 		want    string
 	}{
-		{"whatsapp", 1, ids, "whatsapp:34600000001"},
-		{"telegram", 1, ids, "telegram:555"},
-		{"api", 8, ids, "api:web-marta"},
-		{"api", 9, ids, "api:other-system"},
-		{"api", 10, ids, ""},
-		{"livechat", 1, ids, ""},
-		{"email", 1, ids, ""},
-		{"whatsapp", 1, append(ids, umodels.ChannelIdentity{Channel: "whatsapp", Identifier: "34600000002"}), ""},
-		{"whatsapp", 1, nil, ""},
+		{"one whatsapp", "whatsapp", 1, ids, nil, "whatsapp:34600000001 [34600000001]"},
+		{"telegram", "telegram", 1, ids, nil, "telegram:555 [555]"},
+		{"api inbox 8", "api", 8, ids, nil, "api:web-marta [web-marta]"},
+		{"api inbox 9", "api", 9, ids, nil, "api:other-system [other-system]"},
+		{"api other inbox", "api", 10, ids, nil, ""},
+		{"livechat", "livechat", 1, ids, nil, ""},
+		{"email", "email", 1, ids, nil, ""},
+		{"several, no sender", "whatsapp", 1, merged, nil, ""},
+		{"several, sender phone and bsuid", "whatsapp", 1, merged, []string{"34600000001", "PY.2067371210593732"}, "whatsapp: [34600000001 PY.2067371210593732]"},
+		{"several, sender phone only", "whatsapp", 1, merged, []string{"34600000002"}, "whatsapp:34600000002 [34600000002]"},
+		{"several, sender not active", "whatsapp", 1, merged, []string{"34600000009"}, ""},
+		{"several, sender partly active", "whatsapp", 1, merged, []string{"34600000009", "PY.2067371210593732"}, "whatsapp:PY.2067371210593732 [PY.2067371210593732]"},
+		{"none", "whatsapp", 1, nil, []string{"34600000001"}, ""},
 	}
 	for _, tt := range tests {
 		got := ""
-		if id := channelIdentity(tt.channel, tt.inbox, tt.ids); id != nil {
-			got = id.Channel + ":" + id.Identifier
+		if id := channelIdentity(tt.channel, tt.inbox, tt.ids, tt.sender); id != nil {
+			got = fmt.Sprintf("%s:%s %v", id.Channel, id.Identifier, id.Identifiers)
 		}
 		if got != tt.want {
-			t.Errorf("%s inbox %d: got %q, want %q", tt.channel, tt.inbox, got, tt.want)
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestMessageSenderIdentitiesReadsWhatsAppMeta(t *testing.T) {
+	msg := cmodels.Message{Type: cmodels.MessageIncoming, Meta: json.RawMessage(`{"wa_sender_identities":["595984808215","PY.2067371210593732"]}`)}
+	if got := messageSenderIdentities("whatsapp", msg); !slices.Equal(got, []string{"595984808215", "PY.2067371210593732"}) {
+		t.Fatalf("got %v", got)
+	}
+	if got := messageSenderIdentities("telegram", msg); got != nil {
+		t.Fatalf("other channels record no sender, got %v", got)
+	}
+	out := msg
+	out.Type = cmodels.MessageOutgoing
+	if got := messageSenderIdentities("whatsapp", out); got != nil {
+		t.Fatalf("outgoing messages have no sender identities, got %v", got)
+	}
+	for _, meta := range []string{``, `{}`, `{"wa_sender_identities":"x"}`, `not json`} {
+		msg.Meta = json.RawMessage(meta)
+		if got := messageSenderIdentities("whatsapp", msg); got != nil {
+			t.Fatalf("meta %q: got %v", meta, got)
 		}
 	}
 }
