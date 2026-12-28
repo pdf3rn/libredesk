@@ -121,16 +121,21 @@ SELECT
      SELECT 1 FROM conversation_messages m WHERE m.conversation_id = cr.conversation_id AND m.sender_id = $1 AND m.type = 'outgoing' AND m.private = false AND NOT COALESCE((m.meta->>'is_csat')::boolean, false))), 0)::float8 AS csat_positive;
 
 -- name: count-ai-turns-since-assignment
--- Counts the assistant's public non-CSAT replies since the last assignment activity.
+-- Counts the assistant's public non-CSAT replies since the last assignment activity or the last
+-- resolve, whichever is later: a resolved conversation that the customer reopens starts a fresh
+-- budget, so replies from the earlier, closed session don't hand it straight off.
 SELECT count(*) FROM conversation_messages
 WHERE conversation_id = $1 AND sender_id = $2 AND type = 'outgoing' AND private = false
   AND NOT COALESCE((meta->>'is_csat')::boolean, false)
   AND NOT COALESCE((meta->>'is_confirmation')::boolean, false)
-  AND created_at > COALESCE((
-    SELECT max(created_at) FROM conversation_messages
-    WHERE conversation_id = $1 AND type = 'activity'
-      AND meta->>'activity_type' IN ('assigned_user_change', 'self_assign')
-  ), to_timestamp(0));
+  AND created_at > GREATEST(
+    COALESCE((
+      SELECT max(created_at) FROM conversation_messages
+      WHERE conversation_id = $1 AND type = 'activity'
+        AND meta->>'activity_type' IN ('assigned_user_change', 'self_assign')
+    ), to_timestamp(0)),
+    COALESCE((SELECT last_resolved_at FROM conversations WHERE id = $1), to_timestamp(0))
+  );
 
 -- name: get-recent-contact-conversations
 SELECT c.uuid, c.reference_number, c.created_at, COALESCE(c.subject, '') AS subject, s.name AS status
