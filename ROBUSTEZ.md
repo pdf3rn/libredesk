@@ -476,6 +476,7 @@ Campañas → Campañas de WhatsApp. Necesita el permiso `campaigns:manage`.
 - **Límites:**
   - Entre 30 segundos y 30 días por delante.
   - Solo respuestas al contacto, no notas privadas.
+  - Una respuesta de correo programada sale sin la espera de "Retraso de envío de correo" (Cuenta > Preferencias), porque ya espera su hora.
   - En WhatsApp, una respuesta libre necesita que la ventana de 24 horas siga abierta a la hora elegida. Si no lo estará, se rechaza al programar, no al enviar. Una plantilla se puede programar sin ventana.
 - **En la conversación:**
   - La respuesta aparece en el momento en que saldrá, con "Programado para…" y los botones "Enviar ya" y "Cancelar". Puede cancelarla quien la escribió o un administrador.

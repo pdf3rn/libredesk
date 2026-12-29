@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
  * Business hours composable providing generic business hours utilities.
  */
 export function useBusinessHours () {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
 
   function getBusinessHoursById (businessHoursId, businessHoursList) {
     if (!businessHoursId || !businessHoursList) {
@@ -140,14 +140,15 @@ export function useBusinessHours () {
       return ''
     }
 
+    const time = nextWorkingTime.toLocaleTimeString(locale.value, { hour: 'numeric', minute: '2-digit' })
     if (isToday(nextWorkingTime)) {
-      return t('globals.messages.backTodayAt', { time: format(nextWorkingTime, 'p') })
+      return t('globals.messages.backTodayAt', { time })
     } else if (isTomorrow(nextWorkingTime)) {
-      return t('globals.messages.backTomorrowAt', { time: format(nextWorkingTime, 'p') })
+      return t('globals.messages.backTomorrowAt', { time })
     } else {
       return t('globals.messages.backOnDayAt', {
-        day: format(nextWorkingTime, 'EEEE'),
-        time: format(nextWorkingTime, 'p')
+        day: nextWorkingTime.toLocaleDateString(locale.value, { weekday: 'long' }),
+        time
       })
     }
   }
