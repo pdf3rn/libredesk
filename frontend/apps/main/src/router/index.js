@@ -39,7 +39,7 @@ const routes = [
         meta: { titleKey: 'contact.allContacts' }
       },
       {
-        path: 'contacts/:id',
+        path: 'contacts/:id(\\d+)',
         name: 'contact-detail',
         component: () => import('@main/views/contact/ContactDetailView.vue'),
         meta: { titleKey: 'globals.terms.contact', titleCount: 2 }
@@ -111,7 +111,7 @@ const routes = [
             meta: { titleKey: 'campaign.segment.new' }
           },
           {
-            path: 'segments/:id',
+            path: 'segments/:id(\\d+)',
             name: 'campaign-segment-edit',
             component: () => import('@main/views/campaigns/SegmentFormView.vue'),
             meta: { titleKey: 'campaign.segment.edit' }
@@ -125,7 +125,7 @@ const routes = [
         ]
       },
       {
-        path: '/inboxes/teams/:teamID',
+        path: '/inboxes/teams/:teamID(\\d+)',
         name: 'teams',
         props: true,
         component: () => import('@main/layouts/inbox/InboxLayout.vue'),
@@ -138,7 +138,7 @@ const routes = [
             meta: { titleKey: 'globals.terms.teamInbox' },
             children: [
               {
-                path: 'conversation/:uuid',
+                path: 'conversation/:uuid([0-9a-fA-F-]{36})',
                 name: 'team-inbox-conversation',
                 component: () => import('@main/views/conversation/ConversationDetailView.vue'),
                 props: true,
@@ -149,7 +149,7 @@ const routes = [
         ]
       },
       {
-        path: '/inboxes/views/:viewID',
+        path: '/inboxes/views/:viewID(\\d+)',
         name: 'views',
         props: true,
         component: () => import('@main/layouts/inbox/InboxLayout.vue'),
@@ -162,7 +162,7 @@ const routes = [
             meta: { titleKey: 'globals.terms.view' },
             children: [
               {
-                path: 'conversation/:uuid',
+                path: 'conversation/:uuid([0-9a-fA-F-]{36})',
                 name: 'view-inbox-conversation',
                 component: () => import('@main/views/conversation/ConversationDetailView.vue'),
                 props: true,
@@ -202,7 +202,7 @@ const routes = [
             },
             children: [
               {
-                path: 'conversation/:uuid',
+                path: 'conversation/:uuid([0-9a-fA-F-]{36})',
                 name: 'inbox-conversation',
                 component: () => import('@main/views/conversation/ConversationDetailView.vue'),
                 props: true,
@@ -250,6 +250,12 @@ const routes = [
             meta: { titleKey: 'quickReply.mine' }
           },
           {
+            path: 'preferences',
+            name: 'account-preferences',
+            component: () => import('@main/views/account/preferences/PreferencesView.vue'),
+            meta: { titleKey: 'globals.terms.preference', titleCount: 2 }
+          },
+          {
             path: 'security',
             name: 'account-security',
             component: () => import('@main/views/account/security/SecurityView.vue'),
@@ -290,14 +296,14 @@ const routes = [
                 component: () => import('@main/views/admin/help-center/HelpCenterList.vue')
               },
               {
-                path: ':id/customize',
+                path: ':id(\\d+)/customize',
                 name: 'help-center-customize',
                 props: true,
                 component: () => import('@main/views/admin/help-center/HelpCenterCustomize.vue'),
                 meta: { titleKey: 'globals.terms.helpCenter' }
               },
               {
-                path: ':id/tree/:locale?',
+                path: ':id(\\d+)/tree/:locale?',
                 name: 'help-center-tree',
                 props: true,
                 component: () => import('@main/views/admin/help-center/HelpCenterTree.vue'),
@@ -348,7 +354,7 @@ const routes = [
             meta: { titleKey: 'admin.ai.tool.new' }
           },
           {
-            path: 'ai/tools/:id/edit',
+            path: 'ai/tools/:id(\\d+)/edit',
             name: 'edit-ai-tool',
             props: true,
             component: () => import('@main/views/admin/ai/CreateOrEditTool.vue'),
@@ -361,7 +367,7 @@ const routes = [
             meta: { titleKey: 'admin.ai.assistant.new' }
           },
           {
-            path: 'ai/assistants/:id/edit',
+            path: 'ai/assistants/:id(\\d+)/edit',
             name: 'edit-ai-assistant',
             props: true,
             component: () => import('@main/views/admin/ai/CreateOrEditAssistant.vue'),
@@ -385,7 +391,7 @@ const routes = [
                 meta: { titleKey: 'businessHour.new' }
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 name: 'edit-business-hours',
                 props: true,
                 component: () =>
@@ -411,7 +417,7 @@ const routes = [
                 meta: { titleKey: 'sla.new' }
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 props: true,
                 name: 'edit-sla',
                 component: () => import('@main/views/admin/sla/CreateEditSLA.vue'),
@@ -436,7 +442,7 @@ const routes = [
                 meta: { titleKey: 'inbox.newInbox' }
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 props: true,
                 name: 'edit-inbox',
                 component: () => import('@main/views/admin/inbox/EditInbox.vue'),
@@ -460,7 +466,7 @@ const routes = [
                 meta: { titleKey: 'globals.messages.newTemplate' }
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 name: 'whatsapp-template-edit',
                 component: () => import('@main/views/admin/whatsapp/CreateEditWhatsAppTemplate.vue'),
                 props: true,
@@ -494,7 +500,7 @@ const routes = [
                     meta: { titleKey: 'agent.new' }
                   },
                   {
-                    path: ':id/edit',
+                    path: ':id(\\d+)/edit',
                     props: true,
                     name: 'edit-agent',
                     component: () => import('@main/views/admin/agents/EditAgent.vue'),
@@ -519,7 +525,7 @@ const routes = [
                     meta: { titleKey: 'team.new' }
                   },
                   {
-                    path: ':id/edit',
+                    path: ':id(\\d+)/edit',
                     props: true,
                     name: 'edit-team',
                     component: () => import('@main/views/admin/teams/EditTeamForm.vue'),
@@ -544,7 +550,7 @@ const routes = [
                     meta: { titleKey: 'role.new' }
                   },
                   {
-                    path: ':id/edit',
+                    path: ':id(\\d+)/edit',
                     props: true,
                     name: 'edit-role',
                     component: () => import('@main/views/admin/roles/EditRole.vue'),
@@ -578,7 +584,7 @@ const routes = [
                 meta: { titleKey: 'automation.newRule' }
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 props: true,
                 name: 'edit-automation',
                 component: () => import('@main/views/admin/automations/CreateOrEditRule.vue'),
@@ -597,7 +603,7 @@ const routes = [
                 component: () => import('@main/views/admin/templates/TemplateList.vue')
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 name: 'edit-template',
                 props: true,
                 component: () => import('@main/views/admin/templates/CreateEditTemplate.vue'),
@@ -630,7 +636,7 @@ const routes = [
                 component: () => import('@main/views/admin/oidc/OIDCList.vue')
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 props: true,
                 name: 'edit-sso',
                 component: () => import('@main/views/admin/oidc/CreateEditOIDC.vue'),
@@ -656,7 +662,7 @@ const routes = [
                 component: () => import('@main/views/admin/webhooks/WebhookList.vue')
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 props: true,
                 name: 'edit-webhook',
                 component: () => import('@main/views/admin/webhooks/CreateEditWebhook.vue'),
@@ -682,7 +688,7 @@ const routes = [
                 component: () => import('@main/views/admin/context-links/ContextLinkList.vue')
               },
               {
-                path: ':id/edit',
+                path: ':id(\\d+)/edit',
                 props: true,
                 name: 'edit-context-link',
                 component: () =>
@@ -734,7 +740,7 @@ const routes = [
                     meta: { titleKey: 'macro.new' }
                   },
                   {
-                    path: ':id/edit',
+                    path: ':id(\\d+)/edit',
                     props: true,
                     name: 'edit-macro',
                     component: () => import('@main/views/admin/macros/EditMacro.vue'),
@@ -759,7 +765,7 @@ const routes = [
                     meta: { titleKey: 'sharedView.new' }
                   },
                   {
-                    path: ':id/edit',
+                    path: ':id(\\d+)/edit',
                     props: true,
                     name: 'edit-shared-view',
                     component: () => import('@main/views/admin/shared-views/EditSharedView.vue'),
@@ -804,6 +810,18 @@ router.afterEach((to, from, failure) => {
 })
 
 router.beforeEach((to, from, next) => {
+  // Conversation data and messages are both keyed by the lowercase UUID returned by the API.
+  const uuid = to.params.uuid
+  if (uuid && uuid !== uuid.toLowerCase()) {
+    return next({
+      name: to.name,
+      params: { ...to.params, uuid: uuid.toLowerCase() },
+      query: to.query,
+      hash: to.hash,
+      replace: true
+    })
+  }
+
   // Cancel in-flight requests.
   if (to.fullPath !== from.fullPath) {
     abortRouteScope()
